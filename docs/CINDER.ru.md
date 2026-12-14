@@ -1,5 +1,11 @@
 # Cinder и данные панели
 
+## Сеть управления и сеть хранения
+
+В **Сеть → Cinder** панель показывает адрес REST, порт и заданные порталы. В `initialize_connection` драйвер через REST на TCP 8088 подготавливает назначение хосту и возвращает порталы, IQN и номер LUN либо WWPN и номер LUN. На гипервизоре `os-brick` подключает диск к хосту. Путь ввода-вывода идёт от гипервизора к LIO через TCP 3260 или FC. Для локального копирования образа Glance узлу Cinder нужен собственный доступ по iSCSI или FC и разрешённый инициатор.
+
+[Схема подключения, проверка сеансов, настройка Ethernet и примеры конфигурации](NETWORK.ru.md#кто-подключает-том). Вкладка **iSCSI** показывает активные входы, доступные через ACL LIO. Наличие обоих путей проверьте на самом инициаторе.
+
 ## Поколения Dorado и версии драйверов
 
 В [матрице Cinder](https://docs.openstack.org/cinder/2026.1/reference/support-matrix.html) для Huawei Dorado перечислены V3 и V6 с FC и iSCSI. Для обоих профилей используется `<Product>Dorado</Product>` по [документации Huawei в Cinder](https://docs.openstack.org/cinder/2025.1/configuration/block-storage/drivers/huawei-storage-driver.html). В `GET system` эмулятор возвращает `PRODUCTNAME=Dorado` и выбранную `PRODUCTVERSION`.
