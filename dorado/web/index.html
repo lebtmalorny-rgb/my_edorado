@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dorado Lab · Мониторинг</title>
 <link rel="stylesheet" href="/app.css">
+<script defer src="/network.js"></script>
 <script defer src="/app.js"></script>
 </head>
 <body>
@@ -47,6 +48,12 @@
     </section>
    </div>
    <div id="overview"></div>
+   <div id="network" hidden>
+    <div id="netStatus" role="status" hidden></div>
+    <div id="netSummary"></div>
+    <div id="netTabs" role="group" aria-label="Сеть"></div>
+    <div id="netPanel"></div>
+   </div>
    <section id="list" hidden>
     <div class="tools"><input id="filter" type="search" placeholder="Поиск" aria-label="Поиск по разделу"><span id="matches"></span></div>
     <div id="results"></div>
@@ -65,6 +72,17 @@
   <small>Хранится на сервере в /var/lib/dorado/profile.password</small>
   <p id="switchError" role="alert"></p>
   <div class="actions"><button type="button" id="cancel">Отмена</button><button class="primary" id="apply" type="submit">Сменить профиль</button></div>
+ </form>
+</dialog>
+<dialog id="netDialog" aria-labelledby="netTitle">
+ <form id="netForm">
+  <h2 id="netTitle"></h2>
+  <div id="netFields"></div>
+  <p id="netHelp"></p>
+  <label>Пароль управления сетью<input id="netKey" type="password" autocomplete="off" required maxlength="128"></label>
+  <small>/var/lib/dorado/network.password</small>
+  <p id="netError" role="alert"></p>
+  <div class="actions"><button type="button" id="netCancel">Отмена</button><button class="primary" id="netApply" type="submit">Применить</button></div>
  </form>
 </dialog>
 </body>

@@ -5,6 +5,7 @@ const paths = {
   volumes:'M4 6a8 3 0 1 1 16 0a8 3 0 1 1-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
   snapshots:'M8 3h12v13H8zM4 8v13h12M11 9h6M14 6v6',
   ports:'M7 4v6m10-6v6M5 10h14v3a7 7 0 0 1-14 0zM12 20v2',
+  network:'M9 3h6v5H9zM12 8v5m-7 3v-3h14v3M2 16h6v5H2zM16 16h6v5h-6z',
   hosts:'M3 4h18v6H3zM3 14h18v6H3zM6 7h1M6 17h1',
   events:'M4 5v5h5M4 10a8.5 8.5 0 1 1 1 7M12 7v6l3 2',
   pool:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
@@ -14,7 +15,7 @@ const paths = {
   logout:'M10 4H4v16h6M10 12h11M16 7l5 5-5 5',
   arrow:'M4 12h15m-6-6 6 6-6 6'
 };
-const pages={dashboard:'Обзор',volumes:'Тома',snapshots:'Снимки',hosts:'Хосты',ports:'Порты',events:'Журнал событий',profiles:'Профиль массива'};
+const pages={dashboard:'Обзор',volumes:'Тома',snapshots:'Снимки',hosts:'Хосты',ports:'Порты',network:'Сеть',events:'Журнал событий',profiles:'Профиль массива'};
 const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
 const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=x=>Number(x).toLocaleString('ru-RU',{maximumFractionDigits:2});
@@ -122,8 +123,10 @@ function render(){
  rows=[...s.volumes,...s.hosts,...s.ports];
  $('overview').hidden=page!=='dashboard';
  $('profiles').hidden=page!=='profiles';
- $('list').hidden=page==='dashboard'||page==='profiles';
+ $('network').hidden=page!=='network';
+ $('list').hidden=['dashboard','profiles','network'].includes(page);
  $('view').textContent=s.preview?'Снимок':page==='profiles'?'Эмуляция REST':'Наблюдатель';
+ if(page==='network'){netUI.render(s);return}
  if(page==='profiles'){renderProfiles(s);return}
  if(page==='dashboard'){
   const cards=[card('pool','Свободно в пуле',size(s.total-s.used),fmt(s.used/s.total*100)+'% занято'),
@@ -161,12 +164,14 @@ function details(r){
 }
 function dl(data){return '<dl>'+data.filter(([,v])=>v!=null).map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl>'}
 function route(){
+ $('netDialog').close();
  $('switch').close();
  const hash=location.hash.slice(1);
  page=Object.hasOwn(pages,hash)?hash:'dashboard';
  $('filter').value='';render();
 }
 function showAuth(){
+ netUI.clear();
  $('switch').close();$('profileMessage').hidden=true;
  seq++;state=null;rows=[];$('app').hidden=true;$('auth').hidden=false;$('password').focus();
  $('details').close();$('overview').replaceChildren();$('results').replaceChildren();$('detailBody').replaceChildren();
@@ -248,6 +253,7 @@ $('app').onclick=e=>{
  else if(button.dataset.page==='pool')details();
  else location.hash=button.dataset.page;
 };
+netUI.init();
 window.addEventListener('hashchange',route);
 route();update();
 setInterval(()=>{if(!paused&&$('auth').hidden&&!document.hidden)update()},3000);

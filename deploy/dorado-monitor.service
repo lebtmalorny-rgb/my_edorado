@@ -8,6 +8,7 @@ RequiresMountsFor=/var/lib/dorado
 Type=simple
 UMask=0077
 WorkingDirectory=/opt/dorado-lab
+Environment=DORADO_NETWORK=1
 ExecStart=/usr/bin/python3 -B -m dorado.monitor
 Restart=on-failure
 RestartSec=5
@@ -17,8 +18,8 @@ PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=
-InaccessiblePaths=-/var/lib/dorado/password -/var/lib/dorado/profile.password
-RestrictAddressFamilies=AF_INET AF_UNIX
+InaccessiblePaths=-/var/lib/dorado/password -/var/lib/dorado/profile.password -/var/lib/dorado/network.password
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target

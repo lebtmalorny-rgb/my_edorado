@@ -8,6 +8,7 @@ RequiresMountsFor=/var/lib/dorado
 Type=simple
 UMask=0077
 WorkingDirectory=/opt/dorado-lab
+Environment=DORADO_NETWORK=1
 ExecStartPre=/usr/local/sbin/dorado-lab init
 ExecStart=/usr/local/sbin/dorado-lab serve
 Restart=on-failure

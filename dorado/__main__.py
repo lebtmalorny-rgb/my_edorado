@@ -70,7 +70,7 @@ def initialize(directory, listen=None, profile=None):
     if not password.exists():
         with password.open("x") as stream:
             stream.write(secrets.token_urlsafe(32) + "\n")
-    for filename in ("monitor.password", "profile.password"):
+    for filename in ("monitor.password", "profile.password", "network.password"):
         secret = directory / filename
         if not secret.exists():
             with secret.open("x") as stream:

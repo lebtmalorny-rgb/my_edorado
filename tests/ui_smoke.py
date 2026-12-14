@@ -4,14 +4,64 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
 from dorado.__main__ import EXAMPLE, initialize
+from dorado import network
 from dorado.model import Array
 from dorado.monitor import Console
 from dorado.server import Server
 from dorado.storage import save
+
+
+def network_form(root, ui, page):
+    # Mock only the OS boundary. Exercise the actual TLS, admin socket and form.
+    ports = [dict(name="ens" + str(i), kind="ether", addresses=[f"192.0.{i}.10/24"],
+                  mac="52:54:00:11:00:0" + str(i), admin=True, carrier=i != 3, roles=[],
+                  mtu=1500, driver="virtio_net", speed=10000, uuid=f"12345678-abcd-1234-1234-1234567890a{i}")
+             for i in range(1, 4)]
+    def inventory(config, directory):
+        return dict(links=ports, editable=True, pending=network.pending(directory), container=False,
+                    listen="127.0.0.1", port=8088, routes=[], limited=False)
+
+    with patch.object(network, "enabled", return_value=True), \
+            patch.object(network, "inventory", side_effect=inventory), \
+            patch.object(network, "run", return_value="") as run, \
+            patch.object(network, "bus", return_value='o "/org/freedesktop/NetworkManager/Checkpoint/14"'):
+        ui.sampler.sample()
+        page.click("#refresh")
+        page.click('[data-net-tab="ether"]')
+        expect(page.locator("#netPanel")).to_contain_text("ens1")
+        page.click('[data-net-action="edit"][data-name="ens2"]')
+        page.fill("#netIP", "198.51.100.44/24")
+        page.fill("#netKey", "wrong")
+        page.click("#netApply")
+        expect(page.locator("#netError")).to_contain_text("пароль")
+        expect(page.locator("#netKey")).to_have_value("")
+        assert not run.called
+        admin = (root / "network.password").read_text().strip()
+        page.fill("#netKey", admin)
+        page.click("#netApply")
+        expect(page.locator(".netPending")).to_contain_text("подтверждения")
+        assert "198.51.100.44/24" in run.call_args_list[0].args
+        page.reload()
+        page.click('[data-net-action="rollback"]')
+        page.fill("#netKey", admin)
+        page.click("#netApply")
+        expect(page.locator(".netPending")).to_have_count(0)
+        page.set_viewport_size(dict(width=390, height=844))
+        for kind in ("bond", "vlan"):
+            page.click(f'[data-net-action="{kind}"]')
+            expect(page.locator("#netDialog")).to_be_visible()
+            assert page.evaluate("document.body.scrollWidth") == 390
+            page.click("#netCancel")
+        for tab in ("ether", "virtual", "routes", "fc", "iscsi", "cinder"):
+            page.click(f'[data-net-tab="{tab}"]')
+            assert page.evaluate("document.body.scrollWidth") == 390
+        page.set_viewport_size(dict(width=1280, height=800))
+    ui.sampler.sample()
 
 
 def exercise(root, array, ui, page):
@@ -21,6 +71,15 @@ def exercise(root, array, ui, page):
     page.fill("#password", (root / "monitor.password").read_text().strip())
     page.click("#login button")
     expect(page.locator(".profileBar")).to_contain_text("V600R005C11")
+    page.click("#link-network", timeout=1800)
+    expect(page.locator("#network")).to_contain_text("Интерфейсы")
+    expect(page.locator("#network")).to_contain_text("127.0.0.1")
+    for tab, label in [("routes", "Маршруты"), ("fc", "WWPN"), ("iscsi", "Симуляция"),
+                       ("virtual", "VLAN"), ("cinder", "os-brick")]:
+        page.click(f'[data-net-tab="{tab}"]')
+        expect(page.locator("#network")).to_contain_text(label)
+    network_form(root, ui, page)
+    page.click("#link-dashboard")
     page.click(".profileBar")
     expect(page.locator("#matrix tbody tr")).to_have_count(7)
     page.click('[data-select="v3"]')
@@ -84,4 +143,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         with closing(playwright.chromium.launch()) as chromium:
             run(Path(folder), chromium)
-    print("Profile selection, conflict, journal and mobile layout OK")
+    print("Profiles, network tabs, admin auth, pending change, rollback, journal and mobile layout OK")

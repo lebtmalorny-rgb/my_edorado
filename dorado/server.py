@@ -12,6 +12,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from . import network
+from .profiles import occupied
 from .storage import Fault
 
 
@@ -21,12 +23,18 @@ class ProfileHandler(StreamRequestHandler):
 
     def handle(self):
         try:
-            request = json.loads(self.rfile.read(513))
-            if not isinstance(request, dict) or set(request) != {"profile", "expected", "password"}:
+            raw = self.rfile.read(1538)
+            net = raw.startswith(b"N")
+            request = json.loads(raw[1:] if net else raw)
+            if not isinstance(request, dict):
                 raise ValueError
-            if not all(isinstance(v, str) for v in request.values()):
+            if net:
+                status = self.server.rest.change_network(request)
+            elif (set(request) == {"profile", "expected", "password"}
+                  and all(isinstance(v, str) for v in request.values())):
+                status = self.server.rest.change_profile(**request)
+            else:
                 raise ValueError
-            status = self.server.rest.change_profile(**request)
         except Fault as exc:
             status = exc.code
         except (TypeError, ValueError, RecursionError):
@@ -67,15 +75,48 @@ class Server(ThreadingHTTPServer):
                 thread.join()
                 self.control_path.unlink(missing_ok=True)
 
-    def change_profile(self, expected, profile, password):
+    def check_key(self, password, key):
         now = time.monotonic()
         if len(self.failures) == self.failures.maxlen and now - self.failures[0] < 60:
             return 429
-        if not hmac.compare_digest(password.encode(), self.profile_key):
+        if not key or not isinstance(password, str) or not hmac.compare_digest(password.encode(), key):
             self.failures.append(now)
             return 403
+        return None
+
+    def change_network(self, request):
+        if not network.enabled():
+            return 403
+        directory = self.control_path.parent
+        error = self.check_key(request.get("password"), (directory / "network.password").read_bytes().strip())
+        if error:
+            return error
+        action = request.get("action")
+        with self.array.lock:
+            if action == "apply" and set(request) == {"action", "password", "spec"}:
+                config = self.array.config
+                if occupied(self.array.db) or network.pending(directory):
+                    return 409
+                current = network.inventory(config, directory)
+                if not current["editable"]:
+                    return 503
+                network.apply(directory, request["spec"], current["links"], config)
+            elif action in ("confirm", "rollback") and set(request) == {"action", "password", "id"}:
+                if not network.pending(directory):
+                    return 409
+                network.finish(directory, action, request["id"])
+            else:
+                return 400
+        return 200
+
+    def change_profile(self, expected, profile, password):
+        error = self.check_key(password, self.profile_key)
+        if error:
+            return error
         # A request authorized before the switch must not execute afterwards.
         with self.array.lock:
+            if network.enabled() and network.pending(self.control_path.parent):
+                return 409
             self.array.switch_profile(expected, profile)
             with self.auth_lock:
                 self.tokens.clear()
@@ -142,6 +183,9 @@ class Handler(BaseHTTPRequestHandler):
                     if device != self.server.array.device:
                         raise Fault("Array identifier mismatch")
                     query = dict(parse_qsl(url.query, max_num_fields=64))
+                    if (method != "GET" and network.enabled() and
+                            network.pending(self.server.control_path.parent)):
+                        raise Fault("Pending network change")
                     result = self.server.array.execute(method, route, query, body)
             response = {"error": {"code": 0, "description": "Success"}, "data": result}
         except Fault as exc:

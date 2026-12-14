@@ -62,11 +62,18 @@ class MonitorTests(unittest.TestCase):
             thread.start()
             try:
                 ui = UIClient(self.root, console)
+                self.assertEqual(401, ui.request("network", b"{}")[0])
                 self.assertEqual(401, ui.request("state")[0])
                 rest_password = (self.root / "password").read_bytes().strip()
                 self.assertEqual(401, ui.request("login", rest_password)[0])
                 ui.login()
                 state = ui.state()
+                self.assertIn("network", state)
+                self.assertFalse(state["network"]["editable"])
+                self.assertEqual("127.0.0.1", state["network"]["listen"])
+                self.assertEqual(403, ui.request("network", b"{}", header="")[0])
+                self.assertEqual(403, ui.request("network", b"{}")[0])
+                self.assertNotIn((self.root / "network.password").read_text().strip(), json.dumps(state))
                 self.assertNotIn(rest_password.decode(), json.dumps(state))
                 self.assertNotIn("files", state)
                 self.assertEqual(404, ui.request("state", b"{}")[0])
@@ -77,6 +84,39 @@ class MonitorTests(unittest.TestCase):
             finally:
                 console.shutdown()
                 thread.join()
+
+    def test_network_admin_is_separate_and_writes_fail_closed(self):
+        from dorado import network
+        self.array.config = dict(EXAMPLE, port=0)
+        with Server(self.array, self.root) as server, Console(("127.0.0.1", 0), self.root) as ui:
+            workers = [threading.Thread(target=s.serve_forever, daemon=True) for s in (server, ui)]
+            for worker in workers:
+                worker.start()
+            try:
+                client = UIClient(self.root, ui)
+                client.login()
+                key = (self.root / "network.password").read_text().strip()
+                def send(password=key, action="apply", data=None, path="network"):
+                    req = dict(password=password, action=action)
+                    req.update({"spec": {}} if data is None else data)
+                    return client.request(path, json.dumps(req).encode())[0]
+
+                with patch.object(network, "enabled", return_value=True), \
+                        patch.object(network, "inventory", return_value=dict(editable=True, links=[])), \
+                        patch.object(network, "run", side_effect=AssertionError("system command")):
+                    for filename in ("password", "monitor.password", "profile.password"):
+                        self.assertEqual(403, send((self.root / filename).read_text().strip()))
+                    self.assertEqual(400, send(path="profile"))
+                    self.assertEqual(400, send(action="arbitrary"))
+                    self.assertEqual(400, send())
+                    self.assertEqual(409, send(action="confirm", data=dict(id="expired")))
+                    self.array.execute("POST", "lun", body=dict(NAME="busy", PARENTID="0", CAPACITY=128))
+                    self.assertEqual(409, send())
+            finally:
+                ui.shutdown()
+                server.shutdown()
+                for worker in workers:
+                    worker.join()
 
     def test_profile_admin_and_restart(self):
         self.array.config = dict(EXAMPLE, port=0)

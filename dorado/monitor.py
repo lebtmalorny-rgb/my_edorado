@@ -15,6 +15,7 @@ import ssl
 import threading
 import time
 
+from . import network
 from .history import bindings
 from .model import iqn
 from .profiles import DEFAULT, PRODUCT, PROFILES, occupied
@@ -22,7 +23,8 @@ from .target import probe
 
 WEB = Path(__file__).with_name("web")
 PAGES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
-         "/app.js": ("app.js", "text/javascript")}
+         "/app.js": ("app.js", "text/javascript"),
+         "/network.js": ("network.js", "text/javascript")}
 
 
 def rest_up(config):
@@ -91,7 +93,14 @@ def snapshot(directory):
                           slots=sorted(data["slots"][d] for h, d in pairs if h == key)))
     sim = config["mode"] == "sim"
     ports = []
-    hardware = probe() if not sim else {}
+    try:
+        hardware = probe()
+    except OSError:
+        hardware = {}
+    net = network.inventory(config, directory)
+    net["fc"] = hardware
+    if sim:
+        hardware = {}
     for name in sorted(set(config["fc"]) | set(hardware)):
         hba = hardware.get(name, {})
         ports.append(dict(protocol="FC", address=name, allowed=config["fc"].get(name, []),
@@ -108,12 +117,13 @@ def snapshot(directory):
             except OSError:
                 status = "Unknown"
         ports.append(dict(protocol="iSCSI", address=ip + ":3260", iqn=target,
+                          sessions=None if sim else network.sessions(tpg / "acls"),
                           enabled=True, status=status, allowed=config["iqns"]))
     used = sum(v["size"] for v in volumes)
     provisioned = sum(v["size"] for v in volumes if v["kind"] == "lun")
     return dict(pool=config["pool"], device=data["device"], mode=config["mode"],
                 profile=data.get("dorado_profile", DEFAULT), profiles=PROFILES, product=PRODUCT,
-                occupied=occupied(data),
+                occupied=occupied(data), network=net,
                 total=capacity, used=used, provisioned=provisioned, free_disk=fs.free,
                 pool_stats=dict(pool_name=config["pool"], location_info=data["device"],
                                 total_capacity_gb=capacity / 2**30,
@@ -144,6 +154,8 @@ class Sampler:
             self.current = None
             return
         values = {"REST": "Online" if state["up"] else "Offline"}
+        for link in state["network"]["links"]:
+            values["Ethernet · " + link["name"]] = "Online" if link["carrier"] else "Linkdown"
         for row in state["ports"]:
             values[row["address"]] = row["status"]
         for name in self.previous.keys() | values.keys():
@@ -217,15 +229,20 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.lock:
             return self.server.sessions.get(self.session(), 0) > time.monotonic()
 
-    def change_profile(self, body):
+    def change(self, body, *, net=False):
         if not self.authenticated():
             return self.reply(401, {})
+        if net and not network.enabled():
+            return self.reply(403, {})
+        if not net and not body.lstrip().startswith(b"{"):
+            return self.reply(400, {})
         sampler = self.server.sampler
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(5)
+                sock.settimeout(85 if net else 5)
                 sock.connect(str(sampler.directory / "profile.sock"))
-                sock.sendall(body)
+                # Keep the existing profile wire format for monitor-only upgrades.
+                sock.sendall((b"N" if net else b"") + body)
                 sock.shutdown(socket.SHUT_WR)
                 with sock.makefile("rb") as stream:
                     code = int(stream.read(4))
@@ -253,14 +270,17 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", 0))
         except ValueError:
             return self.reply(400, {})
-        if not 0 <= length <= 512 or self.headers.get("Transfer-Encoding"):
+        limit = 1536 if self.path == "/api/network" else 512
+        if not 0 <= length <= limit or self.headers.get("Transfer-Encoding"):
             return self.reply(400, {})
         supplied = self.rfile.read(length)
         if self.headers.get("X-Dorado") != "monitor":
             return self.reply(403, {})
         server = self.server
         if self.path == "/api/profile":
-            return self.change_profile(supplied)
+            return self.change(supplied)
+        if self.path == "/api/network":
+            return self.change(supplied, net=True)
         if self.path == "/api/logout":
             with server.lock:
                 server.sessions.pop(self.session(), None)
