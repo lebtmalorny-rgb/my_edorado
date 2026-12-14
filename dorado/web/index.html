@@ -16,7 +16,7 @@
   <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="512">
   <p role="alert" id="error"></p>
   <button type="submit">Войти</button>
-  <small>Доступ только для чтения</small>
+  <small>Для смены профиля нужен отдельный пароль</small>
  </form>
 </div>
 <div id="app" hidden>
@@ -36,7 +36,16 @@
   </header>
   <div class="body">
    <div id="notice" role="alert" hidden></div>
-   <div class="title"><h1 id="title"></h1><span class="view">Только чтение</span></div>
+   <div class="title"><h1 id="title"></h1><span id="view" class="view">Наблюдатель</span></div>
+   <div id="profiles" hidden>
+    <div id="profileMessage" role="status" hidden></div>
+    <div id="choices"></div>
+    <section class="compat">
+     <div class="paneltitle"><h2>Проверенные драйверы Cinder</h2><span class="tag sim">Режим sim</span></div>
+     <div id="matrix"></div>
+     <p>Каждый профиль проверен по FC и iSCSI на двух путях. Для KeyStack модуль Huawei запускался в окружении Cinder Epoxy. Это результаты стендовых тестов эмулятора. Они не определяют подключённый драйвер и не подтверждают совместимость с физической СХД.</p>
+    </section>
+   </div>
    <div id="overview"></div>
    <section id="list" hidden>
     <div class="tools"><input id="filter" type="search" placeholder="Поиск" aria-label="Поиск по разделу"><span id="matches"></span></div>
@@ -46,5 +55,17 @@
  </main>
 </div>
 <dialog id="details"><form method="dialog"><button aria-label="Закрыть">×</button></form><div id="detailBody"></div></dialog>
+<dialog id="switch" aria-labelledby="switchTitle">
+ <form id="switchForm">
+  <h2 id="switchTitle"></h2>
+  <p id="transition"></p>
+  <p>Перед сменой остановите тестовый backend Cinder. Сеансы REST завершатся. После смены запустите backend заново, чтобы драйвер перечитал версию массива.</p>
+  <label for="adminKey">Пароль смены профиля</label>
+  <input id="adminKey" type="password" autocomplete="off" required maxlength="128">
+  <small>Хранится на сервере в /var/lib/dorado/profile.password</small>
+  <p id="switchError" role="alert"></p>
+  <div class="actions"><button type="button" id="cancel">Отмена</button><button class="primary" id="apply" type="submit">Сменить профиль</button></div>
+ </form>
+</dialog>
 </body>
 </html>

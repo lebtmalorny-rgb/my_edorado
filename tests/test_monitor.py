@@ -11,6 +11,7 @@ from unittest.mock import patch
 from dorado.__main__ import EXAMPLE, initialize
 from dorado.model import Array, GIB
 from dorado.monitor import Console, Sampler, snapshot
+from dorado.server import Server
 from dorado.storage import Fault
 
 
@@ -21,11 +22,11 @@ class UIClient:
         self.cookie = ""
         self.directory = directory
 
-    def request(self, path, payload=None):
+    def request(self, path, payload=None, header="monitor"):
         client = HTTPSConnection("127.0.0.1", self.console.server_port, context=self.context, timeout=4)
         try:
             client.request("GET" if payload is None else "POST", "/api/" + path,
-                           body=payload, headers={"X-Dorado": "monitor", "Cookie": self.cookie})
+                           body=payload, headers={"X-Dorado": header, "Cookie": self.cookie})
             resp = client.getresponse()
             if resp.getheader("Set-Cookie"):
                 self.cookie = resp.getheader("Set-Cookie").split(";", 1)[0]
@@ -76,6 +77,59 @@ class MonitorTests(unittest.TestCase):
             finally:
                 console.shutdown()
                 thread.join()
+
+    def test_profile_admin_and_restart(self):
+        self.array.config = dict(EXAMPLE, port=0)
+        with Server(self.array, self.root) as server, Console(("127.0.0.1", 0), self.root) as ui:
+            workers = [threading.Thread(target=s.serve_forever, daemon=True) for s in (server, ui)]
+            for worker in workers:
+                worker.start()
+            try:
+                observer = UIClient(self.root, ui)
+                admin = (self.root / "profile.password").read_text().strip()
+
+                def switch(key=admin, current="v6", selected="v3", header="monitor"):
+                    data = dict(profile=selected, expected=current, password=key)
+                    return observer.request("profile", json.dumps(data).encode(), header)[0]
+
+                self.assertEqual(401, switch())
+                observer.login()
+                before = observer.state()
+                self.assertNotIn(admin, json.dumps(before))
+                self.assertFalse(before["occupied"])
+                self.assertEqual(403, switch(header=""))
+                for filename in ("password", "monitor.password"):
+                    self.assertEqual(403, switch(key=(self.root / filename).read_text().strip()))
+                self.assertEqual(400, switch(selected="unknown"))
+                self.assertEqual(400, observer.request("profile", b"bad")[0])
+                self.assertEqual(409, switch(current="v3", selected="v6"))
+                server.tokens["old"] = 1
+                with patch.object(self.array.storage, "commit", side_effect=OSError("full")):
+                    self.assertEqual(503, switch())
+                self.assertIn("old", server.tokens)
+                self.assertEqual("v6", observer.state()["profile"])
+                self.assertEqual(200, switch())
+                self.assertFalse(server.tokens)
+                after = observer.request("state")[1]
+                self.assertEqual("v3", after["profile"])
+                self.assertEqual("V6 → V3", after["events"][0]["name"])
+                self.assertEqual("V300R003C00", self.array.execute("GET", "system")["PRODUCTVERSION"])
+                self.assertEqual(409, switch())
+                self.array.execute("POST", "lun", body=dict(NAME="vol", PARENTID="0", CAPACITY=128))
+                self.assertEqual(409, switch(current="v3", selected="v6"))
+                self.assertTrue(observer.state()["occupied"])
+                self.assertEqual("v3", observer.state()["profile"])
+            finally:
+                ui.shutdown()
+                server.shutdown()
+                for worker in workers:
+                    worker.join()
+        self.array.storage.lock.close()
+        reopened = Array(self.root / "data", EXAMPLE)
+        self.addCleanup(reopened.storage.lock.close)
+        self.assertEqual("v3", reopened.db["dorado_profile"])
+        self.assertEqual(before["device"], reopened.device)
+        self.assertEqual(1, len(reopened.db["lun"]))
 
     def test_journal_commit_rollback_restart(self):
         opts = dict(PARENTID="0", NAME="demo", CAPACITY=GIB)

@@ -41,6 +41,17 @@ read -r target
 eligible "$target" || { echo "REFUSED: target not eligible. No changes."; exit 1; }
 identity=$(lsblk -dn -o MAJ:MIN,SIZE,MODEL,SERIAL "$target")
 echo "$identity"
+echo "Array profile for Cinder (FC and iSCSI, XML Product = Dorado)"
+echo "  1  Dorado V6       T35   V600R005C11   ClonePair"
+echo "  2  Dorado6000 V3   T10   V300R003C00   LUNCopy"
+printf "Select profile [1]: "
+read -r choice
+case "$choice" in
+    ''|1) profile=v6 ;;
+    2) profile=v3 ;;
+    *) echo "Unknown profile. Cancelled before write."; exit 1 ;;
+esac
+echo "Selected profile: $profile"
 echo "Checking image and software..."
 sha256sum -c /manifest
 size=$(blockdev --getsize64 "$target")
@@ -92,6 +103,7 @@ chroot /target /bin/bash -ec '
     printf "PasswordAuthentication no\nPermitRootLogin no\n" > /etc/ssh/sshd_config.d/00-dorado.conf
     touch /.autorelabel
 '
+chroot /target /usr/local/sbin/dorado-lab init --profile "$profile"
 printf 'rocky:%s\n' "$first" | chroot /target /usr/sbin/chpasswd
 unset first
 sync

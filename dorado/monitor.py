@@ -1,4 +1,4 @@
-"""Read-only local HTTPS console. Does not open or lock the array database for writing."""
+"""HTTPS observer. Only the array daemon can commit profile changes."""
 import argparse
 from collections import deque
 import hmac
@@ -17,6 +17,7 @@ import time
 
 from .history import bindings
 from .model import iqn
+from .profiles import DEFAULT, PRODUCT, PROFILES, occupied
 from .target import probe
 
 WEB = Path(__file__).with_name("web")
@@ -111,6 +112,8 @@ def snapshot(directory):
     used = sum(v["size"] for v in volumes)
     provisioned = sum(v["size"] for v in volumes if v["kind"] == "lun")
     return dict(pool=config["pool"], device=data["device"], mode=config["mode"],
+                profile=data.get("dorado_profile", DEFAULT), profiles=PROFILES, product=PRODUCT,
+                occupied=occupied(data),
                 total=capacity, used=used, provisioned=provisioned, free_disk=fs.free,
                 pool_stats=dict(pool_name=config["pool"], location_info=data["device"],
                                 total_capacity_gb=capacity / 2**30,
@@ -128,8 +131,13 @@ class Sampler:
         self.history = deque(maxlen=120)
         self.alerts = deque(maxlen=100)
         self.previous = {}
+        self.lock = threading.Lock()
 
     def sample(self):
+        with self.lock:
+            self._sample()
+
+    def _sample(self):
         try:
             state = snapshot(self.directory)
         except (OSError, KeyError, TypeError, ValueError):
@@ -205,15 +213,35 @@ class Handler(BaseHTTPRequestHandler):
         except (CookieError, KeyError):
             return ""
 
+    def authenticated(self):
+        with self.server.lock:
+            return self.server.sessions.get(self.session(), 0) > time.monotonic()
+
+    def change_profile(self, body):
+        if not self.authenticated():
+            return self.reply(401, {})
+        sampler = self.server.sampler
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(5)
+                sock.connect(str(sampler.directory / "profile.sock"))
+                sock.sendall(body)
+                sock.shutdown(socket.SHUT_WR)
+                with sock.makefile("rb") as stream:
+                    code = int(stream.read(4))
+        except (ValueError, OSError):
+            return self.reply(503, {})
+        if code in (200, 409):
+            sampler.sample()
+        return self.reply(code if code in (200, 400, 403, 409, 429) else 503, {})
+
     def do_GET(self):
         if self.path in PAGES:
             file, mime = PAGES[self.path]
             return self.reply(200, (WEB / file).read_bytes(), mime)
         if self.path != "/api/state":
             return self.reply(404, {})
-        with self.server.lock:
-            allowed = self.server.sessions.get(self.session(), 0) > time.monotonic()
-        if not allowed:
+        if not self.authenticated():
             return self.reply(401, {})
         state = self.server.sampler.current
         if not state or time.time() - state["at"] > 15:
@@ -231,6 +259,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-Dorado") != "monitor":
             return self.reply(403, {})
         server = self.server
+        if self.path == "/api/profile":
+            return self.change_profile(supplied)
         if self.path == "/api/logout":
             with server.lock:
                 server.sessions.pop(self.session(), None)

@@ -8,12 +8,13 @@ const paths = {
   hosts:'M3 4h18v6H3zM3 14h18v6H3zM6 7h1M6 17h1',
   events:'M4 5v5h5M4 10a8.5 8.5 0 1 1 1 7M12 7v6l3 2',
   pool:'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
+  profiles:'M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z',
   refresh:'M20 4v6h-6M4 20v-6h6M4 9a8 8 0 0 1 15-1M20 15a8 8 0 0 1-15 1',
   pause:'M8 5v14M16 5v14',play:'M6 4l13 8-13 8z',
   logout:'M10 4H4v16h6M10 12h11M16 7l5 5-5 5',
   arrow:'M4 12h15m-6-6 6 6-6 6'
 };
-const pages={dashboard:'Обзор',volumes:'Тома',snapshots:'Снимки',hosts:'Хосты',ports:'Порты',events:'Журнал событий'};
+const pages={dashboard:'Обзор',volumes:'Тома',snapshots:'Снимки',hosts:'Хосты',ports:'Порты',events:'Журнал событий',profiles:'Профиль массива'};
 const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
 const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=x=>Number(x).toLocaleString('ru-RU',{maximumFractionDigits:2});
@@ -23,8 +24,8 @@ const tag=(x,kind='')=>`<span class="tag ${kind}">${esc(x)}</span>`;
 const more=k=>`<button class="more" data-page="${k}">Все ${icon('arrow')}</button>`;
 const heading=(label,extra='')=>`<div class="paneltitle"><h2>${label}</h2>${extra}</div>`;
 const empty=x=>`<div class="empty">${esc(x)}</div>`;
-const verbs={create:'Создан',delete:'Удалён',attach:'Подключён',detach:'Отключён',resize:'Расширен',rename:'Переименован',replace:'Обновлён',status:'Изменён',link:'Изменилось состояние'};
-const nouns={lun:'том',snapshot:'снимок',host:'хост',mapping:'том',port:'порта'};
+const verbs={create:'Создан',delete:'Удалён',attach:'Подключён',detach:'Отключён',resize:'Расширен',rename:'Переименован',replace:'Обновлён',status:'Изменён',link:'Изменилось состояние',switch:'Изменён'};
+const nouns={lun:'том',snapshot:'снимок',host:'хост',mapping:'том',port:'порта',profile:'профиль'};
 const status={Online:'В сети',Disabled:'Отключён',Offline:'Нет связи',Enabled:'Включён',Simulated:'Симуляция',Unknown:'Нет данных',Missing:'Не найден',Linkdown:'Нет сигнала'};
 let state=null, paused=false, loading=false, rows=[], page='dashboard', seq=0;
 $('nav').innerHTML=Object.entries(pages).map(([k,v])=>`<a href="#${k}" id="link-${k}">${icon(k)}${v}</a>`).join('');
@@ -73,6 +74,38 @@ function showRows(k,list,short=false){
 function card(k,label,value,desc){
  return `<button class="card" data-page="${k}"><div class="row">${label}${icon(k)}</div><strong>${value}</strong><div class="sub">${desc}</div></button>`;
 }
+const checks=[
+ ['OpenStack upstream','2025.1 · Epoxy','2.0.9'],
+ ['OpenStack upstream','2025.2 · Flamingo','2.0.9'],
+ ['OpenStack upstream','2026.1 · Gazpacho','2.0.9'],
+ ['OpenStack upstream','2026.2 · Hibiscus','2.0.9'],
+ ['PVS','Cinder PVS','26.2.0'],
+ ['KeyStack','2025.2.2 · Caracal','2.7.RC3'],
+ ['KeyStack','2026.2','25.4.0']
+];
+function profileBar(s){
+ const p=s.profiles[s.profile];
+ return `<button class="profileBar" data-page="profiles">${icon('profiles')}<strong>${esc(p.model)}</strong>
+  <span>${esc(p.version)} · ${esc(p.reference)} · ${esc(p.copy)}</span>
+  <b>Профиль и драйверы ${icon('arrow')}</b></button>`;
+}
+let lastChoices='';
+function renderProfiles(s){
+ const reason=s.preview?'Снимок интерфейса. Управление доступно в работающей панели.':
+  s.occupied?'Смена заблокирована. Нужен пустой массив без томов, снимков, хостов, групп и назначений.':
+  !s.up?'Для смены профиля требуется связь с REST.':
+  'Смена доступна на пустом массиве с отдельным паролем администратора.';
+ const cards=Object.entries(s.profiles).map(([id,p])=>{
+  const active=id===s.profile;
+  const action=active?tag('Активен'):`<button class="primary" data-select="${esc(id)}" ${s.preview||s.occupied||!s.up?'disabled':''}>Выбрать ${esc(id.toUpperCase())}</button>`;
+  return `<section class="choice ${active?'active':''}">${heading(esc(p.model),action)}
+   ${dl([['Ориентир',p.reference],['PRODUCTVERSION',p.version],['Клонирование',p.copy],['XML для Cinder','<Product>'+s.product+'</Product>']])}</section>`;
+ }).join('');
+ const markup=`<div class="pair">${cards}</div><p class="explain">${esc(reason)}</p>`;
+ if(lastChoices!==markup){$('choices').innerHTML=markup;lastChoices=markup}
+ if(!$('matrix').hasChildNodes())$('matrix').innerHTML=table(['Источник','Ветка или сборка','Версия драйвера','V3 · LUNCopy','V6 · ClonePair'],
+  checks.map(row=>'<tr>'+row.map(x=>'<td>'+esc(x)+'</td>').join('')+'<td>'+tag('FC и iSCSI')+'</td><td>'+tag('FC и iSCSI')+'</td></tr>').join(''));
+}
 function render(){
  if(!state)return;
  const s=state;
@@ -88,13 +121,16 @@ function render(){
  const lists={volumes,snapshots,ports:s.ports,hosts:s.hosts,events:s.events};
  rows=[...s.volumes,...s.hosts,...s.ports];
  $('overview').hidden=page!=='dashboard';
- $('list').hidden=page==='dashboard';
+ $('profiles').hidden=page!=='profiles';
+ $('list').hidden=page==='dashboard'||page==='profiles';
+ $('view').textContent=s.preview?'Снимок':page==='profiles'?'Эмуляция REST':'Наблюдатель';
+ if(page==='profiles'){renderProfiles(s);return}
  if(page==='dashboard'){
   const cards=[card('pool','Свободно в пуле',size(s.total-s.used),fmt(s.used/s.total*100)+'% занято'),
    card('volumes','Тома',volumes.length+' <span>· '+size(s.provisioned)+'</span>',mapped+' назначено хостам'),
    card('snapshots','Снимки',snapshots.length+' <span>· '+size(s.used-s.provisioned)+'</span>','Учтены в пуле'),
    card('hosts','Хосты',s.hosts.length,'Назначений LUN · '+s.mappings)];
-  $('overview').innerHTML=`<div class="cards">${cards.join('')}</div><div class="board">
+  $('overview').innerHTML=profileBar(s)+`<div class="cards">${cards.join('')}</div><div class="board">
    <div class="column">${chart(s)}<section>${heading('Тома',more('volumes'))}${showRows('volumes',volumes.slice(-6).reverse(),true)}</section></div>
    <div class="column"><section>${heading('Порты',more('ports'))}${showRows('ports',s.ports.slice(0,4),true)}</section>
    <section>${heading('Последние события',more('events'))}${events(s.events.slice(0,5),false)}</section></div></div>`;
@@ -125,11 +161,13 @@ function details(r){
 }
 function dl(data){return '<dl>'+data.filter(([,v])=>v!=null).map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl>'}
 function route(){
+ $('switch').close();
  const hash=location.hash.slice(1);
  page=Object.hasOwn(pages,hash)?hash:'dashboard';
  $('filter').value='';render();
 }
 function showAuth(){
+ $('switch').close();$('profileMessage').hidden=true;
  seq++;state=null;rows=[];$('app').hidden=true;$('auth').hidden=false;$('password').focus();
  $('details').close();$('overview').replaceChildren();$('results').replaceChildren();$('detailBody').replaceChildren();
 }
@@ -165,6 +203,43 @@ $('login').onsubmit=async e=>{
 $('logout').onclick=async()=>{showAuth();await post('logout')};
 $('pause').onclick=()=>{paused=!paused;$('pause').innerHTML=icon(paused?'play':'pause');$('pause').title=paused?'Продолжить обновление':'Приостановить обновление';render();if(!paused)update()};
 $('refresh').onclick=update;
+let pending;
+$('choices').onclick=e=>{
+ const id=e.target.closest('[data-select]')?.dataset.select;
+ if(!id||!state||state.preview||state.occupied||!state.up)return;
+ const target=state.profiles[id];
+ pending={expected:state.profile,profile:id};
+ $('profileMessage').hidden=true;
+ $('switchTitle').textContent='Перейти на '+target.model+'?';
+ $('transition').textContent=state.profiles[state.profile].version+' → '+target.version+' · '+target.copy;
+ $('switchError').textContent='';
+ $('switch').showModal();$('adminKey').focus();
+};
+$('cancel').onclick=()=>$('switch').close();
+$('switch').onclose=()=>{$('adminKey').value='';pending=null};
+$('switchForm').onsubmit=async e=>{
+ e.preventDefault();
+ if(!pending||$('apply').disabled)return;
+ const request=pending,current=seq;
+ $('apply').disabled=true;$('switchError').textContent='';
+ try{
+  const response=post('profile',JSON.stringify({...request,password:$('adminKey').value}));
+  $('adminKey').value='';
+  const result=await response;
+  if(seq!==current)return;
+  if(result.status===401){showAuth();return}
+  if(result.ok||result.status===409){
+   $('switch').close();
+   $('profileMessage').textContent=result.ok?'Профиль изменён на '+state.profiles[request.profile].model+'. Заново запустите тестовый backend Cinder.':'Массив занят или профиль уже изменился. Проверьте состояние.';
+   $('profileMessage').hidden=false;
+   await update();
+  }else if(pending===request){
+   $('switchError').textContent=({403:'Проверьте пароль смены профиля.',429:'Повторите через минуту.'})[result.status]||'Не удалось применить профиль. Проверьте состояние массива.';
+   $('adminKey').focus();
+  }
+ }catch{if(pending===request)$('switchError').textContent='Нет связи. Обновите состояние перед повтором.'}
+ finally{$('apply').disabled=false}
+};
 $('filter').oninput=render;
 $('app').onclick=e=>{
  const button=e.target.closest('[data-page],[data-item]');

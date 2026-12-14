@@ -12,10 +12,12 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .model import Array
+from .profiles import DEFAULT, PRODUCT, PROFILES
 from .server import Server
 from .storage import save
 
 EXAMPLE = {
+    "initial_profile": DEFAULT,
     "mode": "sim",
     "listen": "127.0.0.1",
     "port": 8088,
@@ -31,6 +33,8 @@ EXAMPLE = {
 
 
 def validate(config):
+    if config.get("initial_profile", DEFAULT) not in PROFILES:
+        raise ValueError("Unknown initial Dorado profile")
     if config["mode"] not in ("sim", "lio"):
         raise ValueError("Choose sim or lio")
     if not config["fc"] and not config["iscsi"]:
@@ -51,19 +55,27 @@ def validate(config):
         raise ValueError("Repeated iSCSI portal")
 
 
-def initialize(directory, listen=None):
+def initialize(directory, listen=None, profile=None):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     config = directory / "config.json"
     if not config.exists():
-        save(config, dict(EXAMPLE, listen=listen or EXAMPLE["listen"]))
+        save(config, dict(EXAMPLE, listen=listen or EXAMPLE["listen"],
+                          initial_profile=profile or DEFAULT))
+    elif profile:
+        settings = json.loads(config.read_text())
+        if (Path(settings.get("data_dir", directory / "data")) / "array.json").exists():
+            raise ValueError("Use the web console to switch an existing array")
+        save(config, dict(settings, initial_profile=profile))
     password = directory / "password"
     if not password.exists():
         with password.open("x") as stream:
             stream.write(secrets.token_urlsafe(32) + "\n")
-    monitor = directory / "monitor.password"
-    if not monitor.exists():
-        with monitor.open("x") as stream:
-            stream.write(secrets.token_urlsafe(24) + "\n")
+    for filename in ("monitor.password", "profile.password"):
+        secret = directory / filename
+        if not secret.exists():
+            with secret.open("x") as stream:
+                secret.chmod(0o600)
+                stream.write(secrets.token_urlsafe(24) + "\n")
     key = directory / "key.pem"
     cert = directory / "cert.pem"
     if not key.exists() and not cert.exists():
@@ -84,7 +96,7 @@ def write_xml(config, directory, address, protocol, output, epoxy=False):
     root = ET.Element("config")
     storage = ET.SubElement(root, "Storage")
     url = f"https://{address}:{config['port']}/deviceManager/rest/"
-    fields = dict(RestURL=url, UserName="cinder", Product="Dorado", Protocol=protocol,
+    fields = dict(RestURL=url, UserName="cinder", Product=PRODUCT, Protocol=protocol,
                   UserPassword=(directory / "password").read_text().strip())
     for name, value in fields.items():
         ET.SubElement(storage, name).text = value
@@ -109,6 +121,7 @@ def main():
     parser.add_argument("action", choices=["init", "serve", "xml", "probe", "status"])
     parser.add_argument("--dir", type=Path, default=Path("/var/lib/dorado"))
     parser.add_argument("--listen", help="management IPv4 for initial config")
+    parser.add_argument("--profile", choices=list(PROFILES), help="initial array profile for init")
     parser.add_argument("--address", help="management address used by Cinder")
     parser.add_argument("--protocol", choices=["FC", "iSCSI"], default="FC")
     parser.add_argument("--output")
@@ -122,8 +135,10 @@ def main():
         print(json.dumps(probe(), indent=2))
         return
     if args.action == "init":
-        initialize(directory, args.listen)
+        initialize(directory, args.listen, args.profile)
         return
+    if args.profile:
+        parser.error("--profile requires init")
     config = json.loads((directory / "config.json").read_text())
     validate(config)
     data_dir = Path(config.get("data_dir", directory / "data"))

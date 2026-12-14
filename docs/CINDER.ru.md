@@ -1,11 +1,35 @@
 # Cinder и данные панели
 
+## Поколения Dorado и версии драйверов
+
+В [матрице Cinder](https://docs.openstack.org/cinder/2026.1/reference/support-matrix.html) для Huawei Dorado перечислены V3 и V6 с FC и iSCSI. Для обоих профилей используется `<Product>Dorado</Product>` по [документации Huawei в Cinder](https://docs.openstack.org/cinder/2025.1/configuration/block-storage/drivers/huawei-storage-driver.html). В `GET system` эмулятор возвращает `PRODUCTNAME=Dorado` и выбранную `PRODUCTVERSION`.
+
+| Профиль | Ориентир версии | PRODUCTVERSION | Операции копирования |
+|---|---|---|---|
+| `v3` | Dorado6000 V3, eStor T10 | `V300R003C00` | LUNCopy, запуск задания и проверка статуса 40 |
+| `v6` | Dorado V6, eStor T35 6.1.2 | `V600R005C11` | ClonePair, создание пары и синхронизация |
+
+В изученных исходниках `huawei_utils.is_support_clone_pair` сравнивает версию с `SUPPORT_CLONE_PAIR_VERSION = "V600R003C00"`. Это порог выбора ClonePair. Минимальную прошивку физического массива для конкретной сборки Cinder по нему определить нельзя. T10 и T35 служат ориентирами для строк версии. Эмулятор не загружает их прошивки или лицензии.
+
+| Источник | Версия классов Huawei FC и iSCSI | V3 | V6 | Вариант XML iSCSI |
+|---|---|---|---|---|
+| [Upstream 2025.1 Epoxy](https://github.com/openstack/cinder/tree/6cefd2f133d10627a667d56d806d4ca40534a6cb/cinder/volume/drivers/huawei) | 2.0.9 | FC и iSCSI | FC и iSCSI | `--epoxy` |
+| [Upstream 2025.2 Flamingo](https://github.com/openstack/cinder/tree/1969502dde40f8936c291f2eacb1af2bc3b1620c/cinder/volume/drivers/huawei) | 2.0.9 | FC и iSCSI | FC и iSCSI | `--epoxy` |
+| [Upstream 2026.1 Gazpacho](https://github.com/openstack/cinder/tree/59d3f9a11cfa0880eae66136802acd14f1585054/cinder/volume/drivers/huawei) | 2.0.9 | FC и iSCSI | FC и iSCSI | `--epoxy` |
+| [Upstream 2026.2 Hibiscus](https://github.com/openstack/cinder/tree/2b9ca942d92a8f1ad0eb1efd5b9b4ccaca01de17/cinder/volume/drivers/huawei) | 2.0.9 | FC и iSCSI | FC и iSCSI | `--epoxy` |
+| PVS | 26.2.0 | FC и iSCSI | FC и iSCSI | Стандартный |
+| KeyStack 2025.2.2 Caracal | 2.7.RC3 | FC и iSCSI | FC и iSCSI | Стандартный |
+| KeyStack 2026.2 | 25.4.0 | FC и iSCSI | FC и iSCSI | Стандартный |
+
+Итого 28 комбинаций в режиме `sim`. Указаны значения `driver.VERSION`. [Релиз OpenStack](https://releases.openstack.org/) и номер пакета Cinder имеют собственную нумерацию. Для двух KeyStack в тестовую среду Epoxy подставлялся только каталог драйвера Huawei соответствующей поставки. Полный дистрибутив KeyStack не разворачивался. Таблица в панели отражает испытания и не определяет подключённый клиент по сети. Для реальной СХД требуется сверка точных версий с вендором.
+
 ## С чем выполнялась сверка
 
-Проверены HuaweiFCDriver и HuaweiISCSIDriver из PVS 26.2.0 и upstream stable/2025.1 с версией драйверов 2.0.9. Тест `tests/cinder_smoke.py` вызывает `get_volume_stats(refresh=True)`, `create_volume`, `initialize_connection` и `terminate_connection` настоящих классов. Панель получает сведения из того же массива, что и драйвер. Тест отдельно входит на HTTPS-сервер наблюдателя и сверяет его JSON `GET /api/state` с ответами Cinder. Между шагами принудительно выполняется один такт сбора, без ожидания очередных трёх секунд.
+Тест `tests/cinder_smoke.py` вызывает `get_volume_stats(refresh=True)`, `create_volume`, `initialize_connection` и `terminate_connection` настоящих классов HuaweiFCDriver и HuaweiISCSIDriver. Панель получает сведения из того же массива, что и драйвер. Тест отдельно входит на HTTPS-сервер наблюдателя и сверяет его JSON `GET /api/state` с ответами Cinder. Между шагами принудительно выполняется один такт сбора, без ожидания очередных трёх секунд.
 
 | Поле драйвера | Поле наблюдателя | Смысл |
 |---|---|---|
+| `system.PRODUCTVERSION`, `system.PRODUCTNAME` | `profiles[profile].version`, `product` | Сверены с признаком `is_dorado_v6` и запросами копирования драйвера |
 | `pools[].pool_name`, `location_info` | `pool`, `device` | Пул и серийный номер массива |
 | `total_capacity_gb` | `pool_stats.total_capacity_gb` | Лимит пула в ГиБ |
 | `free_capacity_gb` | `pool_stats.free_capacity_gb` | Лимит минус объём LUN и снимков |
@@ -30,7 +54,7 @@
 
 ## Подключение тестового backend
 
-В режиме `sim` можно тестировать вызовы драйверов. Для реального подключения тома подготовьте `lio` и доступные инициатору адреса, см. [руководство](INSTALL.ru.md). На узле массива сгенерируйте отдельный XML. Подставьте адрес управления. Для upstream Epoxy с iSCSI добавьте `--epoxy` для списка адресов и группы `Dorado-iSCSI`. Для FC замените протокол на `FC`.
+В режиме `sim` можно тестировать вызовы драйверов. Для реального подключения тома подготовьте `lio` и доступные инициатору адреса, см. [руководство](INSTALL.ru.md). На узле массива сгенерируйте отдельный XML. Подставьте адрес управления. Для проверенных upstream 2025.1–2026.2 с iSCSI добавьте `--epoxy` для списка адресов через точку с запятой и `TargetPortGroup="Dorado-iSCSI"`. В варианте PVS и KeyStack адреса разделяются пробелами. Для FC замените протокол на `FC`.
 
 ```bash
 sudo /usr/local/sbin/dorado-lab xml --protocol iSCSI --address 192.0.2.10 --output /run/dorado.xml

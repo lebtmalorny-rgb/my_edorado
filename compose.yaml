@@ -2,6 +2,8 @@ services:
   array:
     build: .
     image: dorado-lab:monitor
+    environment:
+      DORADO_PROFILE: "${DORADO_PROFILE:-v6}"
     volumes:
       - lab:/var/lib/dorado
     ports:

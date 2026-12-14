@@ -1,5 +1,5 @@
 [Unit]
-Description=Dorado Lab HTTPS monitor (read only)
+Description=Dorado Lab HTTPS monitor and profile console
 After=dorado-lab.service
 Wants=dorado-lab.service
 RequiresMountsFor=/var/lib/dorado
@@ -17,7 +17,7 @@ PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=
-InaccessiblePaths=-/var/lib/dorado/password
+InaccessiblePaths=-/var/lib/dorado/password -/var/lib/dorado/profile.password
 RestrictAddressFamilies=AF_INET AF_UNIX
 
 [Install]

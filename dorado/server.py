@@ -1,9 +1,11 @@
 """HTTPS endpoint for the Huawei Cinder REST clients."""
 import hmac
+from collections import deque
 import json
 import logging
 import secrets
 import socket
+from socketserver import StreamRequestHandler, UnixStreamServer
 import ssl
 import threading
 import time
@@ -13,11 +15,35 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from .storage import Fault
 
 
+class ProfileHandler(StreamRequestHandler):
+    """Local socket only. Cinder tokens and monitor cookies grant no admin access."""
+    timeout = 3
+
+    def handle(self):
+        try:
+            request = json.loads(self.rfile.read(513))
+            if not isinstance(request, dict) or set(request) != {"profile", "expected", "password"}:
+                raise ValueError
+            if not all(isinstance(v, str) for v in request.values()):
+                raise ValueError
+            status = self.server.rest.change_profile(**request)
+        except Fault as exc:
+            status = exc.code
+        except (TypeError, ValueError, RecursionError):
+            status = 400
+        except OSError:
+            status = 503
+        self.wfile.write(str(status).encode())
+
+
 class Server(ThreadingHTTPServer):
     def __init__(self, array, directory):
         self.array = array
+        self.control_path = directory / "profile.sock"
+        self.profile_key = (directory / "profile.password").read_bytes().strip()
+        self.failures = deque(maxlen=10)
         self.password = (directory / "password").read_bytes().strip()
-        if not self.password:
+        if not self.password or not self.profile_key:
             raise ValueError("Empty password")
         self.tokens = {}
         self.auth_lock = threading.Lock()
@@ -25,6 +51,35 @@ class Server(ThreadingHTTPServer):
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
         super().__init__((array.config["listen"], array.config["port"]), Handler)
+
+    def serve_forever(self, poll_interval=0.2):
+        if self.control_path.is_socket():
+            self.control_path.unlink()
+        with UnixStreamServer(str(self.control_path), ProfileHandler) as control:
+            self.control_path.chmod(0o600)
+            control.rest = self
+            thread = threading.Thread(target=control.serve_forever, args=(0.1,), daemon=True)
+            thread.start()
+            try:
+                super().serve_forever(poll_interval)
+            finally:
+                control.shutdown()
+                thread.join()
+                self.control_path.unlink(missing_ok=True)
+
+    def change_profile(self, expected, profile, password):
+        now = time.monotonic()
+        if len(self.failures) == self.failures.maxlen and now - self.failures[0] < 60:
+            return 429
+        if not hmac.compare_digest(password.encode(), self.profile_key):
+            self.failures.append(now)
+            return 403
+        # A request authorized before the switch must not execute afterwards.
+        with self.array.lock:
+            self.array.switch_profile(expected, profile)
+            with self.auth_lock:
+                self.tokens.clear()
+        return 200
 
     def finish_request(self, request, client_address):
         request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -81,12 +136,13 @@ class Handler(BaseHTTPRequestHandler):
             path = unquote(url.path[len(prefix):]).strip("/")
             device, _, route = path.partition("/")
             resource = route.split("/")[0]
-            result = self.server.authorize(method, path, body, self.headers.get("iBaseToken"))
-            if result is None:
-                if device != self.server.array.device:
-                    raise Fault("Array identifier mismatch")
-                query = dict(parse_qsl(url.query, max_num_fields=64))
-                result = self.server.array.execute(method, route, query, body)
+            with self.server.array.lock:
+                result = self.server.authorize(method, path, body, self.headers.get("iBaseToken"))
+                if result is None:
+                    if device != self.server.array.device:
+                        raise Fault("Array identifier mismatch")
+                    query = dict(parse_qsl(url.query, max_num_fields=64))
+                    result = self.server.array.execute(method, route, query, body)
             response = {"error": {"code": 0, "description": "Success"}, "data": result}
         except Fault as exc:
             response = {"error": {"code": exc.code, "description": str(exc)}}

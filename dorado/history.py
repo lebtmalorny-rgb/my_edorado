@@ -10,6 +10,9 @@ def bindings(state):
 
 
 def changes(old, new):
+    if old.get("dorado_profile") != new.get("dorado_profile"):
+        yield dict(kind="profile", action="switch", id=new["dorado_profile"],
+                   name=old["dorado_profile"].upper() + " → " + new["dorado_profile"].upper())
     for kind in ("lun", "snapshot", "host"):
         before, after = old[kind], new[kind]
         for ident in sorted(before.keys() | after.keys()):

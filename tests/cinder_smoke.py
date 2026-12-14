@@ -18,6 +18,7 @@ from cinder.volume.drivers.huawei import huawei_driver
 
 from dorado.__main__ import EXAMPLE, initialize, write_xml
 from dorado.model import Array
+from dorado.profiles import PROFILES
 from dorado.server import Server
 from dorado.storage import save
 from dorado.monitor import Console
@@ -69,11 +70,19 @@ def volume():
         replication_driver_data=None, volume_attachment=objects.VolumeAttachmentList(objects=[]))
 
 
-def test_driver(root, driver_class, protocol):
-    directory = root / protocol
+class TraceArray(Array):
+    def write(self, method, kind, action, query, data):
+        if method == "POST" and kind in ("clonepair", "luncopy"):
+            self.copies.append(kind)
+        return super().write(method, kind, action, query, data)
+
+
+def test_driver(root, driver_class, protocol, profile):
+    directory = root / profile / protocol
     initialize(directory)
-    config = dict(EXAMPLE, port=0)
-    array = Array(directory / "data", config)
+    config = dict(EXAMPLE, port=0, initial_profile=profile)
+    array = TraceArray(directory / "data", config)
+    array.copies = []
     with Server(array, directory) as server, Console(("127.0.0.1", 0), directory) as monitor:
         config["port"] = server.server_port
         save(directory / "config.json", config)
@@ -95,10 +104,20 @@ def test_driver(root, driver_class, protocol):
             driver = driver_class(configuration=conf)
             driver.do_setup(None)
             driver.check_for_setup_error()
+            state = array.observer.state()
+            assert state["profile"] == profile
+            system = array.execute("GET", "system")
+            assert state["profiles"][profile]["version"] == system["PRODUCTVERSION"]
+            assert state["product"] == system["PRODUCTNAME"] == "Dorado"
+            # Older upstream drivers implicitly return None for pre-V6.
+            assert bool((driver if legacy else driver.configuration).is_dorado_v6) == (profile == "v6")
             pool = driver.get_volume_stats(refresh=True)["pools"][0]
             assert pool["free_capacity_gb"] == config["capacity_gib"]
             print(driver_class.__name__, driver.VERSION, "setup and pool OK", flush=True)
             exercise(array, driver, protocol, config)
+            assert array.copies == [PROFILES[profile]["copy"].lower()] * 2, array.copies
+            assert not array.db["luncopy"] and not array.db["clonepair"]
+            print("PROFILE", profile, protocol, driver.VERSION, array.copies, "OK", flush=True)
             if legacy:
                 driver.client.logout()
             else:
@@ -193,7 +212,8 @@ if __name__ == "__main__":
         cfg.CONF.set_override("lock_path", tmp + "/oslo", group="oslo_concurrency")
         coordination.COORDINATOR.start()
         try:
-            test_driver(Path(tmp), huawei_driver.HuaweiFCDriver, "FC")
-            test_driver(Path(tmp), huawei_driver.HuaweiISCSIDriver, "iSCSI")
+            for profile in PROFILES:
+                test_driver(Path(tmp), huawei_driver.HuaweiFCDriver, "FC", profile)
+                test_driver(Path(tmp), huawei_driver.HuaweiISCSIDriver, "iSCSI", profile)
         finally:
             coordination.COORDINATOR.stop()

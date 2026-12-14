@@ -8,19 +8,20 @@ import threading
 
 from .storage import Fault, Storage, sync_directory
 from .history import record
+from .profiles import DEFAULT, PRODUCT, PROFILES, occupied
 
 GIB = 2 * 1024 * 1024  # 512-byte sectors
 TYPES = {
     "lun": "11", "snapshot": "27", "host": "21", "hostgroup": "14",
     "lungroup": "256", "portgroup": "257", "mappingview": "245",
     "fc_initiator": "223", "iscsi_initiator": "222",
-    "fc_port": "212", "eth_port": "213",
+    "fc_port": "212", "eth_port": "213", "luncopy": "219",
 }
 KINDS = {value: key for key, value in TYPES.items()}
 COLLECTIONS = ("host", "hostgroup", "lungroup", "portgroup", "mappingview",
-               "fc_initiator", "iscsi_initiator", "lun", "snapshot", "clonepair")
+               "fc_initiator", "iscsi_initiator", "lun", "snapshot", "clonepair", "luncopy")
 NOT_FOUND = {"lun": 1077936859, "snapshot": 1077937880, "host": 1077937498,
-             "mappingview": 1077951819, "clonepair": 1073798147}
+             "mappingview": 1077951819, "clonepair": 1073798147, "luncopy": 50338560}
 DISKS = ("lun", "snapshot")
 INITIATORS = ("fc_initiator", "iscsi_initiator")
 GROUPS = {"hostgroup": ("host",), "lungroup": DISKS, "portgroup": ("fc_port", "eth_port")}
@@ -45,16 +46,22 @@ class Array:
     def __init__(self, directory, config, target=None):
         self.config = config
         self.storage = Storage(directory)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.target = target
         self.failed = False
-        if self.storage.catalog.exists():
+        existing = self.storage.catalog.exists()
+        if existing:
             self.db = json.loads(self.storage.catalog.read_text())
             if self.db["version"] != 1:
                 raise ValueError("Unknown catalog version")
         else:
             self.db = new_state()
-            self.storage.commit(self.db)
+        # Legacy arrays always reported V600R005C11, even if the seed changed.
+        migrate = "dorado_profile" not in self.db
+        seed = DEFAULT if existing else config.get("initial_profile", DEFAULT)
+        if self.db.setdefault("dorado_profile", seed) not in PROFILES:
+            raise ValueError("Unknown Dorado profile")
+        self.db.setdefault("luncopy", {})
         self.device = self.db["device"]
         self.limit = int(config["capacity_gib"]) * GIB
         if self.limit < self.used() or self.limit < GIB:
@@ -69,6 +76,8 @@ class Array:
             if any(self.mappings()):
                 raise Fault("Detach all volumes before switching target mode or topology")
             self.db["profile"] = profile
+            migrate = True
+        if migrate:
             self.storage.commit(self.db)
         self.db["portgroup"].pop("iscsi-all", None)
         self.db["members"].pop("iscsi-all", None)
@@ -78,6 +87,17 @@ class Array:
         if self.target:
             self.target.start(self.device, self.ports)
             self.target.apply(self.exports())
+
+    def switch_profile(self, expected, selected):
+        with self.lock:
+            if self.failed or self.db["dorado_profile"] != expected or occupied(self.db):
+                raise Fault("Profile changed or array in use", 409)
+            if selected not in PROFILES or selected == expected:
+                raise Fault("Invalid profile", 400)
+            updated = dict(self.db, dorado_profile=selected)
+            record(self.db, updated)
+            self.storage.commit(updated)
+            self.db = updated
 
     def make_ports(self):
         ports = {}
@@ -213,6 +233,8 @@ class Array:
         return item
 
     def inventory(self, kind):
+        if kind in ("clonepair", "luncopy") and kind != PROFILES[self.db["dorado_profile"]]["copy"].lower():
+            raise Fault("Copy method unavailable on this profile", 1077949067)
         if kind == "storagepool":
             return [self.pool()]
         if kind == "controller":
@@ -258,10 +280,14 @@ class Array:
 
     def read(self, kind, action, query):
         if kind == "system" and not action:
-            return dict(ID=self.device, NAME="Dorado Lab", PRODUCTVERSION="V600R005C11",
-                        PRODUCTNAME="Dorado", HEALTHSTATUS="1", RUNNINGSTATUS="1")
+            profile = PROFILES[self.db["dorado_profile"]]
+            return dict(ID=self.device, NAME="Dorado Lab", PRODUCTVERSION=profile["version"],
+                        PRODUCTNAME=PRODUCT, HEALTHSTATUS="1", RUNNINGSTATUS="1")
         if kind == "license" and action == "feature":
-            return [dict(SmartThin=1, HyperSnap=1)]
+            features = dict(SmartThin=1, HyperSnap=1)
+            if self.db["dorado_profile"] == "v3":
+                features["HyperCopy"] = 1
+            return [features]
         if kind == "host_link":
             name = query["INITIATOR_PORT_WWN"].lower()
             return [dict(INITIATOR_PORT_WWN=name, TARGET_PORT_WWN=wwn)
@@ -373,6 +399,33 @@ class Array:
             raise Fault("Invalid snapshot state")
         return snap
 
+    def luncopy(self, method, action, data):
+        if method == "POST" and not action:
+            def endpoint(field):
+                match = re.fullmatch(r"INVALID;([0-9]+);INVALID;INVALID;INVALID", data[field])
+                if not match:
+                    raise Fault("Invalid LUNCopy endpoint")
+                return match[1]
+
+            source, dest = endpoint("SOURCELUN"), endpoint("TARGETLUN")
+            if (source == dest or self.mapped(dest) or
+                    int(self.disk(source)["CAPACITY"]) > int(self.get("lun", dest)["CAPACITY"])):
+                raise Fault("Invalid LUNCopy destination")
+            self.unique("luncopy", data["NAME"])
+            key = self.allocate_id()
+            job = dict(ID=key, TYPE=TYPES["luncopy"], NAME=data["NAME"],
+                       sourceID=source, targetID=dest, HEALTHSTATUS="1", RUNNINGSTATUS="41")
+            self.db["luncopy"][key] = job
+            return job
+        if method == "PUT" and action in ("start", "stop"):
+            job = self.get("luncopy", str(data["ID"]))
+            if job["RUNNINGSTATUS"] != "40" and action == "start":
+                dest = self.get("lun", job["targetID"])
+                self.replace_disk(dest["ID"], job["sourceID"], int(dest["CAPACITY"]))
+                job["RUNNINGSTATUS"] = "40"
+            return job
+        raise Fault("Unknown LUNCopy action")
+
     def clone(self, method, action, data):
         if method == "POST" and action == "relation":
             source, dest = str(data["sourceID"]), str(data["targetID"])
@@ -474,8 +527,9 @@ class Array:
         if kind in DISKS:
             if any(s["PARENTID"] == key for s in self.db["snapshot"].values()):
                 raise Fault("LUN has snapshots")
-            if any(key in (pair["sourceID"], pair["targetID"]) for pair in self.db["clonepair"].values()):
-                raise Fault("Disk has clone pairs")
+            if any(key in (pair["sourceID"], pair["targetID"])
+                   for task in ("clonepair", "luncopy") for pair in self.db[task].values()):
+                raise Fault("Disk has copy jobs")
             del self.db["files"][key]
             del self.db["slots"][key]
         if kind in GROUPS:
@@ -492,8 +546,11 @@ class Array:
             return self.initiator(method, kind, action, data)
         if action.lower() in ("create_associate", "remove_associate", "associate", "associate/portgroup"):
             return self.associate(method, kind, action.lower(), {**query, **data})
-        if kind == "clonepair" and method != "DELETE":
-            return self.clone(method, action, data)
+        if kind in ("clonepair", "luncopy") and method != "DELETE":
+            if kind != PROFILES[self.db["dorado_profile"]]["copy"].lower():
+                raise Fault("Copy method unavailable on this profile")
+            operation = self.clone if kind == "clonepair" else self.luncopy
+            return operation(method, action, data)
         if kind == "lun" and method == "PUT" and action == "expand":
             key = str(data["ID"])
             return self.replace_disk(key, key, int(data["CAPACITY"]))

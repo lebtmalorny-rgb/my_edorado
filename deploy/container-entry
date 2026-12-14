@@ -7,6 +7,10 @@ then
 fi
 if [ "$1" = serve ]
 then
-    python3 -B -m dorado init --listen 0.0.0.0
+    if [ ! -f /var/lib/dorado/config.json ]; then
+        python3 -B -m dorado init --listen 0.0.0.0 --profile "${DORADO_PROFILE:-v6}"
+    else
+        python3 -B -m dorado init
+    fi
 fi
 exec python3 -B -m dorado "$@"

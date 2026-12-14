@@ -89,7 +89,51 @@ class ArrayTests(unittest.TestCase):
                 with self.assertRaises(Fault):
                     self.array.execute("PUT", "fc_initiator/" + name, body={"PARENTID": key})
 
+    def test_legacy_array_uses_v6_even_if_config_requests_v3(self):
+        lun = self.create("old")
+        self.array.storage.lock.close()
+        catalog = self.root / "array.json"
+        original = json.loads(catalog.read_text())
+        del original["dorado_profile"], original["luncopy"]
+        catalog.write_text(json.dumps(original))
+        self.config["initial_profile"] = "v3"
+        self.open()
+        self.assertEqual("v6", json.loads(catalog.read_text())["dorado_profile"])
+        self.assertEqual(lun["WWN"], self.array.execute("GET", "lun/" + lun["ID"])["WWN"])
+        self.assertEqual("V600R005C11", self.array.execute("GET", "system")["PRODUCTVERSION"])
+
+    def test_copy_guards_and_group_block_switch(self):
+        execute = self.array.execute
+        group = execute("POST", "hostgroup", body={"NAME": "reserved"})
+        with self.assertRaises(Fault):
+            self.array.switch_profile("v6", "v3")
+        execute("DELETE", "hostgroup/" + group["ID"])
+        self.array.switch_profile("v6", "v3")
+        src, dst = self.create("source")["ID"], self.create("dest")["ID"]
+        with self.assertRaises(Fault):
+            execute("POST", "clonepair/relation", body=dict(sourceID=src, targetID=dst))
+        params = dict(NAME="job", SOURCELUN=f"INVALID;{src};INVALID;INVALID;INVALID",
+                      TARGETLUN=f"INVALID;{dst};INVALID;INVALID;INVALID")
+        for invalid in ("", "INVALID;2", params["SOURCELUN"]):
+            with self.assertRaises(Fault):
+                execute("POST", "LUNCOPY", body=dict(params, TARGETLUN=invalid))
+        job = execute("POST", "LUNCOPY", body=params)
+        for key in (src, dst):
+            with self.assertRaises(Fault):
+                execute("DELETE", "lun/" + key)
+        for _ in range(2):
+            result = execute("PUT", "LUNCOPY/start", body={"ID": job["ID"]})
+            self.assertEqual("40", result["RUNNINGSTATUS"])
+        execute("DELETE", "LUNCOPY/" + job["ID"])
+        for key in (src, dst):
+            execute("DELETE", "lun/" + key)
+        self.array.switch_profile("v3", "v6")
+        with self.assertRaises(Fault):
+            execute("POST", "LUNCOPY", body=params)
+
     def test_invalid_config(self):
+        with self.assertRaises(ValueError):
+            validate(dict(self.config, initial_profile="unknown"))
         with self.assertRaises(ValueError):
             validate(dict(self.config, mode="lio", iqns=[]))
         with self.assertRaises(ValueError):
