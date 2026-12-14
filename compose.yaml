@@ -1,0 +1,26 @@
+services:
+  array:
+    build: .
+    image: dorado-lab:monitor
+    volumes:
+      - lab:/var/lib/dorado
+    ports:
+      - "127.0.0.1:${DORADO_REST_PORT:-8088}:8088"
+      - "127.0.0.1:${DORADO_UI_PORT:-8443}:8443"
+    healthcheck:
+      test: ["CMD", "python3", "-B", "-c", "import socket; socket.create_connection(('127.0.0.1',8088),timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+  monitor:
+    image: dorado-lab:monitor
+    command: ["monitor"]
+    depends_on:
+      array:
+        condition: service_healthy
+    network_mode: service:array
+    read_only: true
+    volumes:
+      - lab:/var/lib/dorado:ro
+volumes:
+  lab:

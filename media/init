@@ -1,0 +1,45 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /run
+echo 2 >/proc/sys/kernel/printk
+for mod in $(cat /drivers); do /bin/modprobe "$mod" 2>/dev/null || true; done
+if ! /bin/modprobe xfs || ! grep -qw xfs /proc/filesystems; then
+    dmesg | tail -20
+    echo "XFS is unavailable. No disk was modified. Press Enter to power off."
+    read -r reply
+    poweroff -f
+    exit 1
+fi
+echo "Dorado Lab | Detecting local media..."
+for retry in $(seq 1 35); do
+    for source in /dev/sr* /dev/sd? /dev/sd?1 /dev/vd? /dev/vd?1 /dev/nvme*n? /dev/nvme*n?p1; do
+        [ -b "$source" ] || continue
+        [ "$(blkid -s LABEL -o value "$source")" = DORADOLAB9 ] || continue
+        mount -t iso9660 -o ro,nosuid,nodev,noexec "$source" /media 2>/dev/null || continue
+        if [ -r /media/dorado/rocky.zst ]; then
+            export SOURCE="$source"
+            break 2
+        fi
+        umount /media
+    done
+    sleep 1
+done
+if [ -z "$SOURCE" ]; then
+    echo "Installer media DORADOLAB9 is missing. No disk was modified."
+elif /bin/sh /install; then
+    echo "INSTALLATION COMPLETE. Remove the ISO or USB drive."
+    echo "Boot from the installed disk. Sign in as rocky on the local console."
+    echo "Monitor: https://127.0.0.1:8443  (use SSH forwarding)"
+else
+    stty echo 2>/dev/null
+    echo "Installation stopped. Do not boot an incomplete target."
+fi
+sync
+echo "Press Enter to power off."
+read -r reply
+poweroff -f
+while :; do sleep 3600; done

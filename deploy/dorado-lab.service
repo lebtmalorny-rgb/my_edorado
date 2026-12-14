@@ -1,0 +1,17 @@
+[Unit]
+Description=Dorado Lab SCSI array for Cinder
+After=local-fs.target network-online.target sys-kernel-config.mount
+Wants=network-online.target
+RequiresMountsFor=/var/lib/dorado
+
+[Service]
+Type=simple
+UMask=0077
+WorkingDirectory=/opt/dorado-lab
+ExecStartPre=/usr/local/sbin/dorado-lab init
+ExecStart=/usr/local/sbin/dorado-lab serve
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

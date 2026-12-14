@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dorado Lab · Мониторинг</title>
+<link rel="stylesheet" href="/app.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<div id="auth" hidden>
+ <form id="login">
+  <div class="brand"><b class="mark"></b>Dorado <em>Lab</em></div>
+  <h1>Мониторинг массива</h1>
+  <label for="password">Пароль наблюдателя</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="512">
+  <p role="alert" id="error"></p>
+  <button type="submit">Войти</button>
+  <small>Доступ только для чтения</small>
+ </form>
+</div>
+<div id="app" hidden>
+ <aside>
+  <div class="brand"><b class="mark"></b>Dorado <em>Lab</em></div>
+  <div class="navlabel">Хранилище</div>
+  <nav id="nav" aria-label="Разделы"></nav>
+  <footer><div id="mode"></div><small id="device"></small></footer>
+ </aside>
+ <main>
+  <header><span id="pool"></span><span id="health"></span>
+   <div class="spacer"></div>
+   <span id="clock"></span>
+   <button id="pause" title="Приостановить обновление"></button>
+   <button id="refresh" title="Обновить сейчас"></button>
+   <button id="logout" title="Выйти"></button>
+  </header>
+  <div class="body">
+   <div id="notice" role="alert" hidden></div>
+   <div class="title"><h1 id="title"></h1><span class="view">Только чтение</span></div>
+   <div id="overview"></div>
+   <section id="list" hidden>
+    <div class="tools"><input id="filter" type="search" placeholder="Поиск" aria-label="Поиск по разделу"><span id="matches"></span></div>
+    <div id="results"></div>
+   </section>
+  </div>
+ </main>
+</div>
+<dialog id="details"><form method="dialog"><button aria-label="Закрыть">×</button></form><div id="detailBody"></div></dialog>
+</body>
+</html>

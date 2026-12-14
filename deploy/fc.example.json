@@ -1,0 +1,18 @@
+{
+  "mode": "lio",
+  "listen": "192.0.2.10",
+  "port": 8088,
+  "pool": "DoradoPool",
+  "capacity_gib": 12,
+  "data_dir": "/srv/dorado",
+  "fc": {
+    "21000024ff010001": [
+      "10000090fa010001"
+    ],
+    "21000024ff010002": [
+      "10000090fa010002"
+    ]
+  },
+  "iscsi": [],
+  "iqns": []
+}

@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+if [ "$1" = monitor ]
+then
+    shift
+    exec python3 -B -m dorado.monitor --listen 0.0.0.0 "$@"
+fi
+if [ "$1" = serve ]
+then
+    python3 -B -m dorado init --listen 0.0.0.0
+fi
+exec python3 -B -m dorado "$@"

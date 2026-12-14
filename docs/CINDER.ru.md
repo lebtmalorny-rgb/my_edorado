@@ -1,0 +1,66 @@
+# Cinder и данные панели
+
+## С чем выполнялась сверка
+
+Проверены HuaweiFCDriver и HuaweiISCSIDriver из PVS 26.2.0 и upstream stable/2025.1 с версией драйверов 2.0.9. Тест `tests/cinder_smoke.py` вызывает `get_volume_stats(refresh=True)`, `create_volume`, `initialize_connection` и `terminate_connection` настоящих классов. Панель получает сведения из того же массива, что и драйвер. Тест отдельно входит на HTTPS-сервер наблюдателя и сверяет его JSON `GET /api/state` с ответами Cinder. Между шагами принудительно выполняется один такт сбора, без ожидания очередных трёх секунд.
+
+| Поле драйвера | Поле наблюдателя | Смысл |
+|---|---|---|
+| `pools[].pool_name`, `location_info` | `pool`, `device` | Пул и серийный номер массива |
+| `total_capacity_gb` | `pool_stats.total_capacity_gb` | Лимит пула в ГиБ |
+| `free_capacity_gb` | `pool_stats.free_capacity_gb` | Лимит минус объём LUN и снимков |
+| `provisioned_capacity_gb` | `pool_stats.provisioned_capacity_gb` | PVS возвращает сумму логических размеров LUN без снимков. В проверенном Epoxy поле отсутствует, для панели сумма вычисляется из каталога |
+| `thin_provisioning_support`, `thick_provisioning_support` | Одноимённые поля `pool_stats` | Для обоих драйверов true и false соответственно |
+| `provider_location.huawei_lun_id` | `volumes[].id` | Внутренний ID объекта. В интерфейсе это «ID объекта» |
+| `provider_location.huawei_lun_wwn` | `volumes[].wwn` | WWN диска |
+| `provider_location.huawei_sn` | `device` | В проверенном PVS есть, в Epoxy отсутствует |
+| `volume_id` | `volumes[].uuid` | UUID извлекается из DESCRIPTION, если записан. Проверяется при наличии. В ответе подключения Epoxy UUID присутствовал, в PVS мог отсутствовать |
+| FC `target_lun` и iSCSI `target_luns[]` | `volumes[].paths[].target_lun`, `slot` | Номер предъявляемого SCSI LUN. Внутренний ID может отличаться |
+| FC `target_wwn` | `paths[].target_wwn` | WWPN целевого порта. Не путайте с WWN диска |
+| FC `initiator_target_map` | `paths[].initiator` и `target_wwn` | Сверяются конкретные пары инициатора и target |
+| iSCSI `target_portals`, `target_iqns`, `target_luns` | `paths[].target_portal`, `target_iqn`, `target_lun` | В multipath-тесте сравниваются тройки полей каждого пути |
+
+Например, при лимите 32 ГиБ, одном томе 1 ГиБ и одном его снимке 1 ГиБ в пуле остаётся 30 ГиБ, а объём предоставленных томов составляет 1 ГиБ. Свободное место файловой системы `free_disk` измеряется отдельно и зависит от sparse-файлов и reflink. Для CLI Cinder используется ГиБ, в REST поле `CAPACITY` содержит число 512-байтных секторов, в JSON панели `size` задан в байтах.
+
+У интерфейса собственные источники данных. История берётся из атомарно записанного каталога, `up` означает успешное TCP-подключение к адресу REST. Для FC в `lio` сведения о контроллере, PCI ID, WWPN, скорости и состоянии берутся из sysfs. Для iSCSI проверяется `enable` группы LIO. Другой источник этих значений — явно маркированная симуляция. Показанные пути рассчитаны по назначению, группам и спискам инициаторов. Проверка реальных сессий и переключения путей выполняется на хосте.
+
+### Что не выводится как подтверждённая возможность
+
+В PVS получены `multiattach=True`, `discard=True` в параметрах подключения, варианты `dedup` и `compression` со значениями true и false, а также флаг групповых снимков. В Epoxy также есть флаги групповых операций. Это сведения от драйверов. Они не подтверждают реализацию соответствующих операций эмулятором. В частности, явная попытка включить сжатие или дедупликацию отклоняется. В тесте Epoxy сообщил коэффициент переподписки 20.0, PVS — 1.0. Панель не умножает физическую или логическую ёмкость на эти значения. Статусов Nova, имени проекта, реальных IOPS, задержки, RAID, состояния отдельных физических дисков и идентификации пользователя в журнале нет.
+
+## Подключение тестового backend
+
+В режиме `sim` можно тестировать вызовы драйверов. Для реального подключения тома подготовьте `lio` и доступные инициатору адреса, см. [руководство](INSTALL.ru.md). На узле массива сгенерируйте отдельный XML. Подставьте адрес управления. Для upstream Epoxy с iSCSI добавьте `--epoxy` для списка адресов и группы `Dorado-iSCSI`. Для FC замените протокол на `FC`.
+
+```bash
+sudo /usr/local/sbin/dorado-lab xml --protocol iSCSI --address 192.0.2.10 --output /run/dorado.xml
+```
+
+В Docker аналогичная команда выполняется в контейнере `array`.
+
+```bash
+docker compose exec array python3 -B -m dorado xml --protocol FC --address 127.0.0.1 --output /tmp/dorado.xml
+docker compose cp array:/tmp/dorado.xml ./dorado.xml
+chmod 600 ./dorado.xml
+docker compose exec array rm /tmp/dorado.xml
+```
+
+XML содержит пароль REST. Перенесите его защищённым способом в `/var/lib/cinder/dorado.xml` внутри тестового `cinder-volume`. Для пользователя службы нужна записываемая копия с режимом 0600. Используйте постоянное размещение и override при установке через Kolla. Добавьте `dorado` в список `enabled_backends`, сохраните другие записи. Пример секции [dorado.conf.example](../deploy/dorado.conf.example) приведён для iSCSI. Для FC укажите `cinder.volume.drivers.huawei.huawei_driver.HuaweiFCDriver`. Избегайте двойного учёта ёмкости одного пула при нескольких backend.
+
+После применения конфигурации к тестовой службе убедитесь, что драйвер видит DoradoPool. В отдельном лабораторном облаке тип создаётся один раз.
+
+```bash
+openstack volume service list
+openstack volume backend pool list --long
+openstack volume type create --property volume_backend_name=DoradoLab dorado-test
+openstack volume create --size 1 --type dorado-test dorado-probe
+openstack volume show dorado-probe
+```
+
+Дождитесь `available`. Отдельный сценарий для уже настроенного тестового проекта создаёт свой том, снимок, том из снимка, клон и увеличивает клон до 2 ГиБ. Используются уникальные имена и проверка `volume_backend_name`. Нужны квоты и место для промежуточных копий. Без `--keep` сценарий удаляет только свои объекты по UUID. Том из ручного примера остаётся, его следует удалить отдельно по проверенному UUID.
+
+```bash
+python3 tests/openstack_trial.py --type dorado-test
+```
+
+Проверьте реальные пути на compute до начала ввода-вывода. Для отключения сначала завершите I/O и размонтируйте файловые системы в госте, отсоедините том через OpenStack, затем удалите ненужные снимки и тома. Не правьте `array.json` вручную.

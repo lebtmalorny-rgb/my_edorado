@@ -1,0 +1,24 @@
+[Unit]
+Description=Dorado Lab HTTPS monitor (read only)
+After=dorado-lab.service
+Wants=dorado-lab.service
+RequiresMountsFor=/var/lib/dorado
+
+[Service]
+Type=simple
+UMask=0077
+WorkingDirectory=/opt/dorado-lab
+ExecStart=/usr/bin/python3 -B -m dorado.monitor
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+InaccessiblePaths=-/var/lib/dorado/password
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

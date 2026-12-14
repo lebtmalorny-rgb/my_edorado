@@ -1,0 +1,101 @@
+#!/bin/sh
+set -eu
+set -o pipefail
+umask 077
+cd /media/dorado
+echo "=== Dorado Lab | Rocky Linux 9.9 x86_64 ==="
+echo "Offline installation. Only empty local disks, 512-byte sectors, 10 GiB or larger."
+echo "No FC or iSCSI disk is needed. Disconnect SAN and unrelated disks before installation."
+echo "Installer media: $SOURCE"
+eligible() {
+    disk=$1
+    case "$disk" in
+        /dev/sd[a-z]|/dev/vd[a-z]|/dev/nvme[0-9]n[1-9]) ;;
+        *) return 1 ;;
+    esac
+    [ -b "$disk" ] || return 1
+    case "$SOURCE" in "$disk"|"$disk"[0-9]*|"$disk"p[0-9]*) return 1 ;; esac
+    name=${disk##*/}
+    base=/sys/block/$name
+    [ -d "$base" ] && [ -z "$(ls -A "$base/holders")" ] || return 1
+    [ "$(cat "$base/ro" "$base/removable")" = "$(printf '0\n0')" ] || return 1
+    [ "$(cat "$base/queue/logical_block_size")" = 512 ] || return 1
+    [ "$(cat "$base/size")" -ge 20971520 ] || return 1
+    case "$(readlink -f "$base")" in *usb*|*rport-*|*session*|*virtual/*) return 1 ;; esac
+    case "$name" in nvme*) [ "$(cat "$base/device/transport")" = pcie ] || return 1 ;; esac
+    [ "$(lsblk -nr -o NAME "$disk")" = "$name" ] || return 1
+    [ -z "$(lsblk -nr -o MOUNTPOINT "$disk")" ] || return 1
+    sig=$(wipefs --noheadings --output TYPE --no-act "$disk") || return 1
+    [ -z "$sig" ] || return 1
+    # Reject common unlabelled or damaged boot disks as well.
+    cmp -n 1048576 "$disk" /dev/zero >/dev/null 2>&1 || return 1
+}
+lsblk -d -o NAME,SIZE,MODEL,SERIAL,TYPE,RO,TRAN
+echo "Eligible targets:"
+for candidate in /dev/sd? /dev/vd? /dev/nvme*n?; do
+    if eligible "$candidate"; then echo "  $candidate"; fi
+done
+printf "Target path (/dev/... or Enter to cancel): "
+read -r target
+[ -n "$target" ] || { echo "Cancelled before write."; exit 1; }
+eligible "$target" || { echo "REFUSED: target not eligible. No changes."; exit 1; }
+identity=$(lsblk -dn -o MAJ:MIN,SIZE,MODEL,SERIAL "$target")
+echo "$identity"
+echo "Checking image and software..."
+sha256sum -c /manifest
+size=$(blockdev --getsize64 "$target")
+printf "New local password for rocky (at least 12 characters): "
+trap 'stty echo' EXIT
+stty -echo
+IFS= read -r first
+printf "\nRepeat password: "
+IFS= read -r second
+stty echo
+trap - EXIT
+echo
+[ "$first" = "$second" ] && [ "${#first}" -ge 12 ] || { echo "Invalid or mismatched passwords."; exit 1; }
+unset second
+echo "ALL CONTENT ON $target WILL BE LOST. No other disk will be written."
+printf "Type INSTALL %s to confirm: " "$target"
+IFS= read -r answer
+[ "$answer" = "INSTALL $target" ] || { echo "Cancelled before write."; exit 1; }
+eligible "$target" && [ "$identity" = "$(lsblk -dn -o MAJ:MIN,SIZE,MODEL,SERIAL "$target")" ] || exit 1
+echo "Writing Rocky Linux to $target ..."
+zstd -dc rocky.zst | /bin/dd of="$target" bs=4M iflag=fullblock conv=fsync status=progress
+echo "Verifying target ..."
+sum=$(/bin/head -c 10737418240 "$target" | /bin/sha256sum)
+[ "${sum%% *}" = "$(cat /raw.sha256)" ] || { echo "Disk verification failed."; exit 1; }
+sgdisk -e -G "$target"
+blockdev --rereadpt "$target"
+sleep 2
+prefix=$target
+case "$target" in *nvme*) prefix=${target}p ;; esac
+mount -t xfs "${prefix}4" /target
+mount -t xfs "${prefix}3" /target/boot
+test -e /target/etc/rocky-release
+mount --bind /dev /target/dev
+mount --bind /proc /target/proc
+mount --bind /sys /target/sys
+mount -t tmpfs tmpfs /target/run
+mkdir -p /target/run/project
+tar -xf software.tar -C /target/run/project
+chroot /target /bin/bash -ec '
+    if ! id rocky >/dev/null 2>&1; then useradd -m -G wheel -s /bin/bash rocky; fi
+    usermod -aG wheel rocky
+    touch /etc/cloud/cloud-init.disabled
+    echo "rocky ALL=(ALL) ALL" > /etc/sudoers.d/91-dorado-operator
+    chmod 0440 /etc/sudoers.d/91-dorado-operator
+    visudo -cf /etc/sudoers.d/91-dorado-operator
+    bash /run/project/deploy/install.sh
+    echo dorado-lab > /etc/hostname
+    mkdir -p /etc/ssh/sshd_config.d
+    printf "PasswordAuthentication no\nPermitRootLogin no\n" > /etc/ssh/sshd_config.d/00-dorado.conf
+    touch /.autorelabel
+'
+printf 'rocky:%s\n' "$first" | chroot /target /usr/sbin/chpasswd
+unset first
+sync
+for path in run sys proc dev boot; do umount "/target/$path"; done
+umount /target
+sync
+echo "Written to $target ($size bytes). First boot includes SELinux relabel and reboot."

@@ -1,0 +1,9 @@
+*
+!dorado/
+!dorado/*.py
+!dorado/web/
+!dorado/web/*
+!deploy/
+!deploy/container-entry
+**/__pycache__
+**/*.pyc

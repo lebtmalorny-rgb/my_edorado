@@ -1,0 +1,270 @@
+"""Read-only local HTTPS console. Does not open or lock the array database for writing."""
+import argparse
+from collections import deque
+import hmac
+from http.cookies import SimpleCookie, CookieError
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import re
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import ssl
+import threading
+import time
+
+from .history import bindings
+from .model import iqn
+from .target import probe
+
+WEB = Path(__file__).with_name("web")
+PAGES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
+         "/app.js": ("app.js", "text/javascript")}
+
+
+def rest_up(config):
+    host = config["listen"]
+    try:
+        with socket.create_connection(("127.0.0.1" if host == "0.0.0.0" else host,
+                                       config["port"]), timeout=0.8):
+            return True
+    except OSError:
+        return False
+
+
+def mapped_paths(data, config, key):
+    """Resolve the actual view, group, initiator and target, not all ports in the pool."""
+    paths = []
+    for view in data["views"].values():
+        members = data["members"]
+        if key not in members.get(view.get("lungroup"), []):
+            continue
+        selected = members.get(view.get("portgroup"))
+        for host in members.get(view.get("hostgroup"), []):
+            for protocol, endpoints, group, base in [
+                    ("FC", sorted(config["fc"]), "fc_initiator", 10000),
+                    ("iSCSI", config["iscsi"], "iscsi_initiator", 20000)]:
+                for index, endpoint in enumerate(endpoints):
+                    if selected is not None and str(index + base) not in selected:
+                        continue
+                    for source, item in data[group].items():
+                        if item.get("PARENTID") != host:
+                            continue
+                        row = dict(host=data["host"][host]["NAME"], initiator=source,
+                                   protocol=protocol, target_lun=data["slots"][key])
+                        if protocol == "FC":
+                            if source not in config["fc"][endpoint]:
+                                continue
+                            row["target_wwn"] = endpoint
+                        else:
+                            row["target_portal"] = endpoint + ":3260"
+                            row["target_iqn"] = iqn(data["device"], endpoint)
+                        paths.append(row)
+    return paths
+
+
+def snapshot(directory):
+    config = json.loads((directory / "config.json").read_text())
+    folder = Path(config.get("data_dir", directory / "data"))
+    data = json.loads((folder / "array.json").read_text())
+    capacity = config["capacity_gib"] * 1024 ** 3
+    fs = shutil.disk_usage(folder)
+    pairs = set(bindings(data))
+    volumes = []
+    for kind in ("lun", "snapshot"):
+        for key, row in data[kind].items():
+            ref = re.search(r"\b([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\b",
+                            str(row.get("DESCRIPTION", "")), re.I)
+            volumes.append(dict(id=key, kind=kind, name=row["NAME"], size=int(row["CAPACITY"]) * 512,
+                                uuid=ref[1] if ref else None, paths=mapped_paths(data, config, key),
+                                wwn=row["WWN"], slot=data["slots"][key], parent=row["PARENTNAME"],
+                                status=row["RUNNINGSTATUS"], healthy=row["HEALTHSTATUS"] == "1",
+                                hosts=sorted(data["host"][h]["NAME"] for h, d in pairs if d == key)))
+    hosts = []
+    for key, host in data["host"].items():
+        initiators = [name for kind in ("fc_initiator", "iscsi_initiator")
+                      for name, item in data[kind].items() if item.get("PARENTID") == key]
+        hosts.append(dict(id=key, name=host["NAME"], initiators=initiators,
+                          slots=sorted(data["slots"][d] for h, d in pairs if h == key)))
+    sim = config["mode"] == "sim"
+    ports = []
+    hardware = probe() if not sim else {}
+    for name in sorted(set(config["fc"]) | set(hardware)):
+        hba = hardware.get(name, {})
+        ports.append(dict(protocol="FC", address=name, allowed=config["fc"].get(name, []),
+                          status="Simulated" if sim else hba.get("state", "Missing"),
+                          enabled=name in config["fc"], speed=hba.get("speed"),
+                          pci=hba.get("pci"), driver=hba.get("driver"), model=hba.get("pci_id")))
+    for ip in config["iscsi"]:
+        target = iqn(data["device"], ip)
+        tpg = Path("/sys/kernel/config/target/iscsi") / target / "tpgt_1"
+        status = "Simulated"
+        if not sim:
+            try:
+                status = "Enabled" if (tpg / "enable").read_text().strip() == "1" else "Disabled"
+            except OSError:
+                status = "Unknown"
+        ports.append(dict(protocol="iSCSI", address=ip + ":3260", iqn=target,
+                          enabled=True, status=status, allowed=config["iqns"]))
+    used = sum(v["size"] for v in volumes)
+    provisioned = sum(v["size"] for v in volumes if v["kind"] == "lun")
+    return dict(pool=config["pool"], device=data["device"], mode=config["mode"],
+                total=capacity, used=used, provisioned=provisioned, free_disk=fs.free,
+                pool_stats=dict(pool_name=config["pool"], location_info=data["device"],
+                                total_capacity_gb=capacity / 2**30,
+                                free_capacity_gb=(capacity - used) / 2**30,
+                                provisioned_capacity_gb=provisioned / 2**30,
+                                thin_provisioning_support=True, thick_provisioning_support=False),
+                volumes=volumes, hosts=hosts, ports=ports, events=data.get("history", []),
+                mappings=len(pairs), up=rest_up(config), at=time.time())
+
+
+class Sampler:
+    def __init__(self, directory):
+        self.directory = directory
+        self.current = None
+        self.history = deque(maxlen=120)
+        self.alerts = deque(maxlen=100)
+        self.previous = {}
+
+    def sample(self):
+        try:
+            state = snapshot(self.directory)
+        except (OSError, KeyError, TypeError, ValueError):
+            self.current = None
+            return
+        values = {"REST": "Online" if state["up"] else "Offline"}
+        for row in state["ports"]:
+            values[row["address"]] = row["status"]
+        for name in self.previous.keys() | values.keys():
+            value = values.get(name, "Missing")
+            if self.previous and value != self.previous.get(name):
+                self.alerts.append(dict(at=state["at"], kind="port", action="link",
+                                        name=name, status=value))
+        self.previous = values
+        self.history.append([state["at"], state["used"]])
+        state["series"] = list(self.history)
+        state["events"] = sorted([*state["events"], *self.alerts],
+                                 key=lambda r: r["at"], reverse=True)[:300]
+        self.current = state
+
+    def run(self):
+        while True:
+            self.sample()
+            time.sleep(3)
+
+
+class Console(ThreadingHTTPServer):
+    def __init__(self, address, directory):
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
+        self.password = (directory / "monitor.password").read_bytes().strip()
+        if not self.password:
+            raise ValueError("Missing monitoring password")
+        self.sessions = {}
+        self.attempts = deque(maxlen=10)
+        self.lock = threading.Lock()
+        self.sampler = Sampler(directory)
+        super().__init__(address, Handler)
+
+    def finish_request(self, request, client_address):
+        request.settimeout(10)
+        try:
+            with self.context.wrap_socket(request, server_side=True) as secure:
+                super().finish_request(secure, client_address)
+        except (ConnectionError, TimeoutError, ssl.SSLError):
+            pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, result, mime="application/json", cookie=None):
+        body = result if isinstance(result, bytes) else json.dumps(result).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; "
+                         "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        if cookie is not None:
+            self.send_header("Set-Cookie", "__Host-dorado=" + cookie +
+                             "; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=" +
+                             ("28800" if cookie else "0"))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def session(self):
+        try:
+            return SimpleCookie(self.headers.get("Cookie", ""))["__Host-dorado"].value
+        except (CookieError, KeyError):
+            return ""
+
+    def do_GET(self):
+        if self.path in PAGES:
+            file, mime = PAGES[self.path]
+            return self.reply(200, (WEB / file).read_bytes(), mime)
+        if self.path != "/api/state":
+            return self.reply(404, {})
+        with self.server.lock:
+            allowed = self.server.sessions.get(self.session(), 0) > time.monotonic()
+        if not allowed:
+            return self.reply(401, {})
+        state = self.server.sampler.current
+        if not state or time.time() - state["at"] > 15:
+            return self.reply(503, {})
+        return self.reply(200, state)
+
+    def do_POST(self):
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            return self.reply(400, {})
+        if not 0 <= length <= 512 or self.headers.get("Transfer-Encoding"):
+            return self.reply(400, {})
+        supplied = self.rfile.read(length)
+        if self.headers.get("X-Dorado") != "monitor":
+            return self.reply(403, {})
+        server = self.server
+        if self.path == "/api/logout":
+            with server.lock:
+                server.sessions.pop(self.session(), None)
+            return self.reply(200, {}, cookie="")
+        if self.path != "/api/login":
+            return self.reply(404, {})
+        if not length:
+            return self.reply(400, {})
+        now = time.monotonic()
+        with server.lock:
+            if len(server.attempts) == 10 and now - server.attempts[0] < 60:
+                return self.reply(429, {})
+            if not hmac.compare_digest(supplied, server.password):
+                server.attempts.append(now)
+                return self.reply(401, {})
+            server.sessions = {k: v for k, v in server.sessions.items() if v > now}
+            if len(server.sessions) >= 64:
+                del server.sessions[next(iter(server.sessions))]
+            token = secrets.token_hex(32)
+            server.sessions[token] = now + 28800
+        self.reply(200, {}, cookie=token)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dir", default=Path("/var/lib/dorado"), type=Path)
+    parser.add_argument("--listen", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8443)
+    args = parser.parse_args()
+    os.umask(0o077)
+    with Console((args.listen, args.port), args.dir) as server:
+        threading.Thread(target=server.sampler.run, daemon=True).start()
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,7 @@
+# Add dorado to [DEFAULT] enabled_backends alongside the current backends.
+[dorado]
+volume_driver = cinder.volume.drivers.huawei.huawei_driver.HuaweiISCSIDriver
+cinder_huawei_conf_file = /var/lib/cinder/dorado.xml
+volume_backend_name = DoradoLab
+reserved_percentage = 0
+max_over_subscription_ratio = 1.0
