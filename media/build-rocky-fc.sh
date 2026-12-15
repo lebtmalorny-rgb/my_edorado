@@ -21,7 +21,7 @@ kit=$work/Dorado
 mkdir -p "$kit/app/dorado/web" "$kit/app/deploy" "$kit/rpms" "$kit/docs"
 cp "$project"/dorado/*.py "$kit/app/dorado/"
 cp "$project"/dorado/web/* "$kit/app/dorado/web/"
-cp "$project"/deploy/{install.sh,postdeploy-rocky9.sh,dorado-lab,dorado-lab.service,dorado-monitor.service} "$kit/app/deploy/"
+cp "$project"/deploy/{install.sh,postdeploy-rocky9.sh,dorado-lab,dorado-lab.service,dorado-monitor.service,dorado-monitor-https.conf} "$kit/app/deploy/"
 cp "$project"/deploy/{container-entry,data.conf,dorado.conf.example,fc.example.json,iscsi.example.json} "$kit/app/deploy/"
 cp "$project/deploy/install-fc-rocky9.sh" "$kit/install.sh"
 cp "$project/docs/ROCKY.ru.md" "$kit/"

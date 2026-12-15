@@ -50,8 +50,11 @@ if [[ -e "$state/config.json" ]] && ! python3 -c 'import json,sys; sys.exit(json
     exit 1
 fi
 sh deploy/install.sh
+https_conf=/etc/systemd/system/dorado-monitor.service.d/10-https.conf
+install -D -m 0644 deploy/dorado-monitor-https.conf "$https_conf"
 restorecon -RF /opt/dorado-lab /usr/local/sbin/dorado-lab "$state" \
-    /etc/systemd/system/dorado-lab.service /etc/systemd/system/dorado-monitor.service
+    /etc/systemd/system/dorado-lab.service /etc/systemd/system/dorado-monitor.service \
+    "${https_conf%/*}"
 systemctl daemon-reload
 if [[ -n "$profile" ]]; then
     /usr/local/sbin/dorado-lab init --profile "$profile"
@@ -59,10 +62,11 @@ fi
 systemctl enable dorado-lab.service dorado-monitor.service
 systemctl restart dorado-lab.service dorado-monitor.service
 if ! curl --noproxy '*' --fail --silent --retry 15 --retry-connrefused \
-    --retry-delay 1 --max-time 4 --cacert "$state/cert.pem" https://127.0.0.1:8443/ >/dev/null; then
-    echo "UI startup check failed. Run: journalctl -u dorado-monitor -u dorado-lab -b" >&2
+    --retry-delay 1 --max-time 4 --cacert "$state/cert.pem" https://127.0.0.1/ >/dev/null; then
+    echo "HTTPS check on port 443 failed. Check systemctl cat dorado-monitor and journalctl -u dorado-monitor -b." >&2
     exit 1
 fi
 /usr/local/sbin/dorado-lab status >/dev/null
 systemctl is-active dorado-lab.service dorado-monitor.service
-echo "Dorado Lab is ready. Open the UI through an SSH tunnel on port 8443."
+echo "Dorado Lab UI: https://<management-IP>/ (TCP 443)."
+echo "See ROCKY.ru.md to allow your workstation through firewalld."
