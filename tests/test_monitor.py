@@ -1,5 +1,7 @@
 """Exercise the real HTTPS API used by the monitoring page."""
-from http.client import HTTPSConnection
+from contextlib import ExitStack
+from http.client import HTTPConnection, HTTPSConnection
+from http.cookies import SimpleCookie
 import json
 from pathlib import Path
 import ssl
@@ -55,6 +57,42 @@ class MonitorTests(unittest.TestCase):
         initialize(self.root)
         self.array = Array(self.root / "data", EXAMPLE)
         self.addCleanup(self.array.storage.lock.close)
+
+    def test_lab_http_login_and_https_sessions_are_separate(self):
+        with Console(("127.0.0.1", 0), self.root, plain_http=True) as plain, \
+                Console(("127.0.0.1", 0), self.root) as secure, ExitStack() as workers:
+            for server in (plain, secure):
+                worker = threading.Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                workers.callback(worker.join)
+                workers.callback(server.shutdown)
+            plain.sampler.sample()
+            https = UIClient(self.root, secure)
+            https.login()
+            https_cookie = https.cookie
+            self.assertTrue(https_cookie.startswith("__Host-dorado="))
+            http = HTTPConnection("127.0.0.1", plain.server_port, timeout=4)
+            self.addCleanup(http.close)
+            http.request("GET", "/api/state", headers={"Cookie": https_cookie})
+            response = http.getresponse()
+            self.assertEqual(401, response.status)
+            response.read()
+            http.request("POST", "/api/login", (self.root / "monitor.password").read_bytes().strip(),
+                         headers={"X-Dorado": "monitor"})
+            response = http.getresponse()
+            self.assertEqual(200, response.status)
+            cookie = SimpleCookie(response.getheader("Set-Cookie"))["dorado-http"]
+            response.read()
+            self.assertFalse(cookie["secure"])
+            self.assertTrue(cookie["httponly"])
+            self.assertEqual("Strict", cookie["samesite"])
+            http_cookie = f"dorado-http={cookie.value}"
+            http.request("GET", "/api/state", headers={"Cookie": http_cookie})
+            response = http.getresponse()
+            self.assertEqual(200, response.status)
+            self.assertIn("pool", json.loads(response.read()))
+            https.cookie = http_cookie
+            self.assertEqual(401, https.request("state")[0])
 
     def test_https_separation_and_logout(self):
         with Console(("127.0.0.1", 0), self.root) as console:

@@ -1,0 +1,26 @@
+[Unit]
+Description=Dorado Lab HTTP monitor on %I
+After=network-online.target dorado-lab.service
+Wants=network-online.target dorado-lab.service
+RequiresMountsFor=/var/lib/dorado
+
+[Service]
+Type=simple
+UMask=0077
+WorkingDirectory=/opt/dorado-lab
+Environment=DORADO_NETWORK=1
+ExecStart=/usr/bin/python3 -B -m dorado.monitor --http --listen %I --port 80
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+InaccessiblePaths=-/var/lib/dorado/password -/var/lib/dorado/profile.password -/var/lib/dorado/network.password -/var/lib/dorado/key.pem
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

@@ -177,10 +177,13 @@ class Sampler:
 
 
 class Console(ThreadingHTTPServer):
-    def __init__(self, address, directory):
-        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
+    def __init__(self, address, directory, *, plain_http=False):
+        self.context = None
+        self.cookie_name = "dorado-http" if plain_http else "__Host-dorado"
+        if not plain_http:
+            self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+            self.context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
         self.password = (directory / "monitor.password").read_bytes().strip()
         if not self.password:
             raise ValueError("Missing monitoring password")
@@ -193,6 +196,8 @@ class Console(ThreadingHTTPServer):
     def finish_request(self, request, client_address):
         request.settimeout(10)
         try:
+            if self.context is None:
+                return super().finish_request(request, client_address)
             with self.context.wrap_socket(request, server_side=True) as secure:
                 super().finish_request(secure, client_address)
         except (ConnectionError, TimeoutError, ssl.SSLError):
@@ -213,15 +218,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; "
                          "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         if cookie is not None:
-            self.send_header("Set-Cookie", "__Host-dorado=" + cookie +
-                             "; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=" +
-                             ("28800" if cookie else "0"))
+            secure = "; Secure" if self.server.context is not None else ""
+            age = 28800 if cookie else 0
+            self.send_header("Set-Cookie", f"{self.server.cookie_name}={cookie}{secure}; "
+                             f"HttpOnly; SameSite=Strict; Path=/; Max-Age={age}")
         self.end_headers()
         self.wfile.write(body)
 
     def session(self):
         try:
-            return SimpleCookie(self.headers.get("Cookie", ""))["__Host-dorado"].value
+            return SimpleCookie(self.headers.get("Cookie", ""))[self.server.cookie_name].value
         except (CookieError, KeyError):
             return ""
 
@@ -308,10 +314,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dir", default=Path("/var/lib/dorado"), type=Path)
     parser.add_argument("--listen", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8443)
+    parser.add_argument("--port", type=int)
+    parser.add_argument("--http", action="store_true", help="serve plain HTTP on the lab interface")
     args = parser.parse_args()
+    port = args.port if args.port is not None else (80 if args.http else 8443)
     os.umask(0o077)
-    with Console((args.listen, args.port), args.dir) as server:
+    with Console((args.listen, port), args.dir, plain_http=args.http) as server:
         threading.Thread(target=server.sampler.run, daemon=True).start()
         server.serve_forever()
 
