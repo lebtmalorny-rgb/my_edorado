@@ -7,3 +7,4 @@
 !deploy/container-entry
 **/__pycache__
 **/*.pyc
+**/*.chap

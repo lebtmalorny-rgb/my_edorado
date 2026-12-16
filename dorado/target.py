@@ -90,8 +90,6 @@ class Target:
             enabled = read(tpg / "enable") == "1"
             options = dict(generate_node_acls="0", cache_dynamic_acls="0",
                            demo_mode_write_protect="1", prod_mode_write_protect="0")
-            if name in portals:
-                options["authentication"] = "0"
             for key, value in options.items():
                 attr = tpg / "attrib" / key
                 if read(attr) != value:
@@ -103,7 +101,7 @@ class Target:
             else:
                 for ini in self.config["fc"][name]:
                     (tpg / "acls" / wwpn(ini)).mkdir(exist_ok=True)
-            if not enabled:
+            if not enabled and name not in portals:
                 (tpg / "enable").write_text("1")
 
     def online(self, wwn):
@@ -135,11 +133,40 @@ class Target:
             raise Fault("Conflicting FILEIO object")
         lun.mkdir(exist_ok=True)
         ensure_link(lun / "dorado", store)
-        mapped.mkdir(parents=True, exist_ok=True)
+        mapped.mkdir(exist_ok=True)
         ensure_link(mapped / "dorado", lun)
         (mapped / "write_protect").write_text("1" if readonly else "0")
 
-    def apply(self, desired):
+    def iscsi_access(self, tpg, initiators):
+        # Older LIO kernels enforce login authentication per TPG, not per ACL.
+        modes = {value is not None for value in initiators.values()}
+        if len(modes) > 1:
+            raise Fault("Cannot mix CHAP and unauthenticated initiators on one iSCSI portal")
+        if not modes:
+            return
+        mode = "1" if True in modes else "0"
+        attr = tpg / "attrib/authentication"
+        acls = tpg / "acls"
+        if read(attr) != mode:
+            if any(acls.iterdir()):
+                raise Fault("Cannot switch authentication with existing iSCSI ACLs")
+            attr.write_text(mode)
+            if read(attr) != mode:
+                raise Fault("LIO did not apply the requested authentication mode")
+        for name, credentials in initiators.items():
+            acl = acls / name
+            create = not acl.exists()
+            if create:
+                acl.mkdir()
+            if credentials:
+                for key, value in zip(("userid", "password"), credentials):
+                    field = acl / "auth" / key
+                    if create:
+                        field.write_text(value)
+                    if read(field) != value:
+                        raise Fault("Unexpected iSCSI CHAP configuration")
+
+    def apply(self, desired, access):
         # Record paths before changing configfs. Restart can undo an interrupted attach.
         previous = self.previous
         self.remember(previous | desired)
@@ -157,6 +184,16 @@ class Target:
         for store in {entry[0] for entry in removed}:
             if store.is_dir() and not any(item[0] == store for item in keep):
                 store.rmdir()
+        portals = {port: {} for port in self.tpgs if port not in self.hosts}
+        for port, name, *_ in desired:
+            if port in portals:
+                portals[port][name] = access[name]
+        for port, initiators in portals.items():
+            self.iscsi_access(self.tpgs[port], initiators)
         for entry in sorted(desired):
             self.attach(entry)
+        for port in portals:
+            enable = self.tpgs[port] / "enable"
+            if read(enable) != "1":
+                enable.write_text("1")
         self.remember(desired)

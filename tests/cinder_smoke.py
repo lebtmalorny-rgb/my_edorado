@@ -6,6 +6,7 @@ import tempfile
 import threading
 import uuid
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 from oslo_config import cfg
 
@@ -77,10 +78,11 @@ class TraceArray(Array):
         return super().write(method, kind, action, query, data)
 
 
-def test_driver(root, driver_class, protocol, profile):
-    directory = root / profile / protocol
+def test_driver(root, driver_class, protocol, profile, chap=False):
+    scenario = protocol + ("-CHAP" if chap else "")
+    directory = root / profile / scenario
     initialize(directory)
-    config = dict(EXAMPLE, port=0, initial_profile=profile)
+    config = dict(EXAMPLE, port=0, initial_profile=profile, iscsi_chap_required=chap)
     array = TraceArray(directory / "data", config)
     array.copies = []
     with Server(array, directory) as server, Console(("127.0.0.1", 0), directory) as monitor:
@@ -96,7 +98,11 @@ def test_driver(root, driver_class, protocol, profile):
             conf = configuration.Configuration(None)
             xml = directory / "huawei.xml"
             legacy = not hasattr(huawei_driver, "huawei_flow")
-            write_xml(config, directory, "127.0.0.1", protocol, xml, epoxy=legacy)
+            write_xml(config, directory, "127.0.0.1", protocol, xml, epoxy=legacy, chap=chap)
+            credentials = None
+            if chap:
+                initiator = ET.parse(xml).find("iSCSI/Initiator")
+                credentials = initiator.get("CHAPinfo").split(";")
             conf.cinder_huawei_conf_file = str(xml)
             conf.retain_storage_mapping = False
             conf.reserved_percentage = 0
@@ -114,10 +120,10 @@ def test_driver(root, driver_class, protocol, profile):
             pool = driver.get_volume_stats(refresh=True)["pools"][0]
             assert pool["free_capacity_gb"] == config["capacity_gib"]
             print(driver_class.__name__, driver.VERSION, "setup and pool OK", flush=True)
-            exercise(array, driver, protocol, config)
+            exercise(array, driver, protocol, config, credentials)
             assert array.copies == [PROFILES[profile]["copy"].lower()] * 2, array.copies
             assert not array.db["luncopy"] and not array.db["clonepair"]
-            print("PROFILE", profile, protocol, driver.VERSION, array.copies, "OK", flush=True)
+            print("PROFILE", profile, scenario, driver.VERSION, array.copies, "OK", flush=True)
             if legacy:
                 driver.client.logout()
             else:
@@ -131,7 +137,7 @@ def test_driver(root, driver_class, protocol, profile):
             array.storage.lock.close()
 
 
-def exercise(array, driver, protocol, config):
+def exercise(array, driver, protocol, config, credentials):
     src = volume()
     src.provider_location = driver.create_volume(src)["provider_location"]
     key = json.loads(src.provider_location)["huawei_lun_id"]
@@ -179,6 +185,15 @@ def exercise(array, driver, protocol, config):
         conn = driver.initialize_connection(vol, connector)
         compare_paths(driver, array, vol, conn, protocol)
         params = conn["data"]
+        if credentials:
+            assert params["auth_method"] == "CHAP"
+            assert [params["auth_username"], params["auth_password"]] == credentials
+            ini = connector["initiator"]
+            assert array.execute("GET", "iscsi_initiator/" + ini)["USECHAP"] == "true"
+            assert list(array.storage.read_chap(ini, array.db["chap"][ini])) == credentials
+            assert credentials[1] not in json.dumps(array.observer.state())
+        else:
+            assert "auth_password" not in params
         if protocol == "FC":
             assert set(params["target_wwn"]) == set(config["fc"])
             assert params["initiator_target_map"] == {
@@ -193,7 +208,10 @@ def exercise(array, driver, protocol, config):
     assert len(array.exports()) == 4
     driver.terminate_connection(src, connector)
     assert {item[2] for item in array.exports()} == {slots[1]}
+    if credentials:
+        assert array.execute("GET", "iscsi_initiator/" + ini)["USECHAP"] == "true"
     driver.terminate_connection(clone, connector)
+    assert not array.db["chap"] and not list(array.storage.root.glob("*.chap"))
     assert not any(row["paths"] for row in compare_pool(driver, array)["volumes"])
     print("Monitor pool, WWN, provider ID and path comparison OK", flush=True)
     assert not array.exports()
@@ -215,5 +233,6 @@ if __name__ == "__main__":
             for profile in PROFILES:
                 test_driver(Path(tmp), huawei_driver.HuaweiFCDriver, "FC", profile)
                 test_driver(Path(tmp), huawei_driver.HuaweiISCSIDriver, "iSCSI", profile)
+                test_driver(Path(tmp), huawei_driver.HuaweiISCSIDriver, "iSCSI", profile, chap=True)
         finally:
             coordination.COORDINATOR.stop()

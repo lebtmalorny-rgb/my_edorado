@@ -10,6 +10,7 @@ import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import CookieError, SimpleCookie
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import network
@@ -131,26 +132,35 @@ class Server(ThreadingHTTPServer):
         except (ConnectionError, TimeoutError, ssl.SSLError):
             pass
 
-    def authorize(self, method, path, data, token):
+    def authorize(self, method, path, data, headers):
+        """Return (session response or None for array requests, cookie to set)."""
         now = time.monotonic()
         with self.auth_lock:
-            if path == "xx/sessions" and method == "POST":
+            if path in ("xx/sessions", "xxxxx/sessions") and method == "POST":
                 if (data.get("username") != "cinder" or
                         not hmac.compare_digest(str(data.get("password", "")).encode(), self.password)):
                     raise Fault("Authentication failed", -401)
-                self.tokens = {k: v for k, v in self.tokens.items() if v > now}
+                self.tokens = {k: v for k, v in self.tokens.items() if v[1] > now}
                 if len(self.tokens) >= 256:
                     raise Fault("Too many sessions")
+                sid = secrets.token_hex(32)
                 token = secrets.token_hex(32)
-                self.tokens[token] = now + 3600
-                return dict(deviceid=self.array.device, iBaseToken=token, accountstate=2)
-            if self.tokens.get(token, 0) <= now:
+                self.tokens[sid] = (token, now + 3600)
+                return dict(deviceid=self.array.device, iBaseToken=token, accountstate=2), sid
+            try:
+                sid = SimpleCookie(headers.get("Cookie", ""))["dorado-rest"].value
+            except (CookieError, KeyError):
+                raise Fault("Login required", -401) from None
+            expected, deadline = self.tokens.get(sid, ("", 0))
+            token = headers.get("iBaseToken", "")
+            cookie_only = method == "GET" and self.array.db["dorado_profile"] == "v3"
+            if deadline <= now or (not cookie_only and not hmac.compare_digest(token.encode(), expected.encode())):
                 raise Fault("Login required", -401)
             if path == self.array.device + "/sessions" and method == "DELETE":
-                self.tokens.pop(token)
-                return {}
-            self.tokens[token] = now + 3600
-            return None
+                del self.tokens[sid]
+                return {}, ""
+            self.tokens[sid] = (expected, now + 3600)
+            return None, None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -162,6 +172,7 @@ class Handler(BaseHTTPRequestHandler):
     def process(self):
         method = self.command
         resource = "request"
+        cookie = None
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if self.headers.get("Transfer-Encoding") or not 0 <= length <= 1024 * 1024:
@@ -178,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
             device, _, route = path.partition("/")
             resource = route.split("/")[0]
             with self.server.array.lock:
-                result = self.server.authorize(method, path, body, self.headers.get("iBaseToken"))
+                result, cookie = self.server.authorize(method, path, body, self.headers)
                 if result is None:
                     if device != self.server.array.device:
                         raise Fault("Array identifier mismatch")
@@ -199,6 +210,12 @@ class Handler(BaseHTTPRequestHandler):
         payload = json.dumps(response).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        if cookie is not None:
+            attrs = "Path=/deviceManager/rest/; Secure; HttpOnly; SameSite=Strict"
+            if not cookie:
+                attrs += "; Max-Age=0"
+            self.send_header("Set-Cookie", f"dorado-rest={cookie}; {attrs}")
+            self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)

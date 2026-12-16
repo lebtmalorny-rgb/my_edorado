@@ -3,7 +3,9 @@ import errno
 import fcntl
 import json
 import os
+import re
 import secrets
+import stat
 import sys
 from pathlib import Path
 
@@ -12,6 +14,15 @@ class Fault(Exception):
     def __init__(self, message, code=50331651):
         super().__init__(message)
         self.code = code
+
+
+def chap_credentials(user, password):
+    # LIO treats the prefix NULL as a request to clear an attribute.
+    if (not isinstance(user, str) or not re.fullmatch(r"[A-Za-z0-9_.@:-]{1,64}", user)
+            or not isinstance(password, str) or not re.fullmatch(r"[!-~]{12,16}", password)
+            or ";" in password or user.startswith("NULL") or password.startswith("NULL")):
+        raise Fault("Invalid iSCSI CHAP credentials")
+    return user, password
 
 
 def save(path, obj):
@@ -83,7 +94,7 @@ class Storage:
     def prepare(self, sectors, source=None, active=False):
         generation = secrets.token_hex(16)
         with self.path(generation).open("xb") as dst:
-            self.staged.add(generation)
+            self.staged.add(self.path(generation))
             if source:
                 with self.path(source).open("rb", buffering=0) as src:
                     copy_extents(src, dst, active)
@@ -92,10 +103,41 @@ class Storage:
             os.fsync(dst.fileno())
         return generation
 
-    def discard(self, generations):
-        for generation in list(generations):
-            self.path(generation).unlink(missing_ok=True)
-            self.staged.discard(generation)
+    def chap_path(self, generation):
+        return self.path(generation).with_suffix(".chap")
+
+    def prepare_chap(self, iqn, credentials):
+        generation = secrets.token_hex(16)
+        path = self.chap_path(generation)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as dst:
+            self.staged.add(path)
+            json.dump([iqn, *credentials], dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        return generation
+
+    def read_chap(self, iqn, generation):
+        path = self.chap_path(generation)
+        try:
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as src:
+                info = os.fstat(src.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+                    raise Fault("Unsafe CHAP file permissions")
+                identity, user, password = json.load(src)
+        except (OSError, TypeError, ValueError):
+            raise Fault("Cannot load iSCSI CHAP credentials") from None
+        if identity != iqn:
+            raise Fault("CHAP initiator mismatch")
+        return chap_credentials(user, password)
+
+    def files(self, data):
+        return ({self.path(g) for g in data["files"].values()}
+                | {self.chap_path(g) for g in data["chap"].values()})
+
+    def discard(self, paths):
+        for path in list(paths):
+            path.unlink(missing_ok=True)
+            self.staged.discard(path)
 
     def commit(self, data):
         sync_directory(self.root)

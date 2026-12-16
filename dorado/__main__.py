@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from .model import Array
+from .model import Array, INITIATOR_IQN
 from .profiles import DEFAULT, PRODUCT, PROFILES
 from .server import Server
 from .storage import save
@@ -46,7 +46,14 @@ def validate(config):
         for value in [target, *initiators]:
             if not re.fullmatch("[0-9a-f]{16}", value):
                 raise ValueError("Use lowercase 16-digit WWPNs")
-    if config["mode"] == "lio" and config["iscsi"] and not config["iqns"]:
+    if not isinstance(config.get("iscsi_chap_required", False), bool):
+        raise ValueError("iscsi_chap_required must be a boolean")
+    if not isinstance(config["iqns"], list) or any(
+            not isinstance(iqn, str) or not INITIATOR_IQN.fullmatch(iqn) for iqn in config["iqns"]):
+        raise ValueError("Invalid initiator IQN")
+    if len(config["iqns"]) != len(set(config["iqns"])):
+        raise ValueError("Repeated initiator IQN")
+    if (config["mode"] == "lio" or config.get("iscsi_chap_required")) and config["iscsi"] and not config["iqns"]:
         raise ValueError("Specify allowed initiator IQNs")
     for ip in config["iscsi"]:
         if ipaddress.IPv4Address(ip).is_unspecified:
@@ -88,9 +95,14 @@ def initialize(directory, listen=None, profile=None):
         raise ValueError("Complete the TLS certificate and key pair")
 
 
-def write_xml(config, directory, address, protocol, output, epoxy=False):
+def write_xml(config, directory, address, protocol, output, epoxy=False, chap=False):
+    validate(config)
     if not address or not output:
         raise ValueError("Specify --address and --output")
+    if chap and (protocol != "iSCSI" or not config["iqns"]):
+        raise ValueError("--chap requires iSCSI and explicit initiator IQNs")
+    if protocol == "iSCSI" and config.get("iscsi_chap_required") and not chap:
+        raise ValueError("This array requires --chap for iSCSI")
     if protocol == "iSCSI" and not config["iscsi"] or protocol == "FC" and not config["fc"]:
         raise ValueError("Requested protocol is disabled")
     root = ET.Element("config")
@@ -107,11 +119,18 @@ def write_xml(config, directory, address, protocol, output, epoxy=False):
         iscsi = ET.SubElement(root, "iSCSI")
         separator = ";" if epoxy else " "
         ET.SubElement(iscsi, "DefaultTargetIP").text = separator.join(config["iscsi"])
-        if epoxy:
+        if epoxy or chap:
             for name in config["iqns"]:
-                ET.SubElement(iscsi, "Initiator", Name=name, TargetPortGroup="Dorado-iSCSI")
+                node = ET.SubElement(iscsi, "Initiator", Name=name)
+                if epoxy:
+                    node.set("TargetPortGroup", "Dorado-iSCSI")
+                if chap:
+                    password = secrets.token_urlsafe(12)
+                    while password.startswith("NULL"):
+                        password = secrets.token_urlsafe(12)
+                    node.set("CHAPinfo", f"dorado-{secrets.token_hex(6)};{password}")
     ET.indent(root)
-    with Path(output).open("xb") as stream:
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
         ET.ElementTree(root).write(stream, encoding="utf-8", xml_declaration=True)
 
 
@@ -126,8 +145,11 @@ def main():
     parser.add_argument("--protocol", choices=["FC", "iSCSI"], default="FC")
     parser.add_argument("--output")
     parser.add_argument("--epoxy", action="store_true", help="upstream 2025.1 iSCSI XML")
+    parser.add_argument("--chap", action="store_true", help="generate iSCSI CHAP credentials per IQN in XML")
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
+    if args.chap and args.action != "xml":
+        parser.error("--chap requires xml")
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO)
     directory = args.dir.resolve()
     if args.action == "probe":
@@ -145,7 +167,7 @@ def main():
     if "data_dir" in config and (not data_dir.is_absolute() or not data_dir.is_dir()):
         raise ValueError("Provide an existing absolute data directory")
     if args.action == "xml":
-        write_xml(config, directory, args.address, args.protocol, args.output, args.epoxy)
+        write_xml(config, directory, args.address, args.protocol, args.output, args.epoxy, args.chap)
         return
     if args.action == "status":
         state = json.loads((data_dir / "array.json").read_text())

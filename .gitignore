@@ -12,6 +12,7 @@ __pycache__/
 *.xml
 *.key
 *.password
+*.chap
 *.env
 *.log
 .DS_Store

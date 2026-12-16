@@ -6,7 +6,7 @@ import re
 import secrets
 import threading
 
-from .storage import Fault, Storage, sync_directory
+from .storage import Fault, Storage, chap_credentials, sync_directory
 from .history import record
 from .profiles import DEFAULT, PRODUCT, PROFILES, occupied
 
@@ -24,6 +24,7 @@ NOT_FOUND = {"lun": 1077936859, "snapshot": 1077937880, "host": 1077937498,
              "mappingview": 1077951819, "clonepair": 1073798147, "luncopy": 50338560}
 DISKS = ("lun", "snapshot")
 INITIATORS = ("fc_initiator", "iscsi_initiator")
+INITIATOR_IQN = re.compile(r"iqn\.[a-z0-9.:-]{1,215}")
 GROUPS = {"hostgroup": ("host",), "lungroup": DISKS, "portgroup": ("fc_port", "eth_port")}
 
 
@@ -52,8 +53,10 @@ class Array:
         existing = self.storage.catalog.exists()
         if existing:
             self.db = json.loads(self.storage.catalog.read_text())
-            if self.db["version"] != 1:
+            if self.db["version"] not in (1, 2):
                 raise ValueError("Unknown catalog version")
+            if self.db["version"] == 2 and "chap" not in self.db:
+                raise Fault("Missing iSCSI CHAP catalog")
         else:
             self.db = new_state()
         # Legacy arrays always reported V600R005C11, even if the seed changed.
@@ -62,6 +65,11 @@ class Array:
         if self.db.setdefault("dorado_profile", seed) not in PROFILES:
             raise ValueError("Unknown Dorado profile")
         self.db.setdefault("luncopy", {})
+        refs = self.db.setdefault("chap", {})
+        if set(refs) != {k for k, v in self.db["iscsi_initiator"].items() if v.get("USECHAP") == "true"}:
+            raise Fault("Inconsistent iSCSI CHAP catalog")
+        for name, generation in refs.items():
+            self.storage.read_chap(name, generation)
         self.device = self.db["device"]
         self.limit = int(config["capacity_gib"]) * GIB
         if self.limit < self.used() or self.limit < GIB:
@@ -77,16 +85,22 @@ class Array:
                 raise Fault("Detach all volumes before switching target mode or topology")
             self.db["profile"] = profile
             migrate = True
-        if migrate:
-            self.storage.commit(self.db)
         self.db["portgroup"].pop("iscsi-all", None)
         self.db["members"].pop("iscsi-all", None)
         if config["iscsi"]:
             self.db["portgroup"]["iscsi-all"] = dict(ID="iscsi-all", TYPE="257", NAME="Dorado-iSCSI")
             self.db["members"]["iscsi-all"] = [key for key, port in self.ports.items() if "IQN" in port]
+        desired = self.exports()
+        if migrate or self.db["version"] != self.catalog_version():
+            self.db["version"] = self.catalog_version()
+            self.storage.commit(self.db)
         if self.target:
             self.target.start(self.device, self.ports)
-            self.target.apply(self.exports())
+            self.apply_exports(desired)
+
+    def catalog_version(self):
+        # A pre-CHAP server must never restore protected mappings as plain iSCSI.
+        return 2 if self.db["chap"] or self.config.get("iscsi_chap_required") else 1
 
     def switch_profile(self, expected, selected):
         with self.lock:
@@ -159,11 +173,22 @@ class Array:
                         continue
                     if not fc and self.config["iqns"] and name not in self.config["iqns"]:
                         raise Fault("Initiator removed from allowlist while mapped")
+                    if not fc and self.config.get("iscsi_chap_required") and name not in self.db["chap"]:
+                        raise Fault("Enable CHAP for the initiator before mapping a LUN")
                     obj = self.disk(disk)
                     result.add((target, name, self.db["slots"][disk], obj["WWN"],
                                 str(self.storage.path(self.db["files"][disk])),
                                 int(obj["CAPACITY"]) * 512, disk in self.db["snapshot"]))
         return result
+
+    def apply_exports(self, exports):
+        # Secrets must never become part of the persistent export journal.
+        refs = self.db["chap"]
+        access = {}
+        for _, name, *_ in exports:
+            if name.startswith("iqn.") and name not in access:
+                access[name] = self.storage.read_chap(name, refs[name]) if name in refs else None
+        self.target.apply(exports, access)
 
     def execute(self, method, path, query=None, body=None):
         with self.lock:
@@ -177,22 +202,24 @@ class Array:
                 return self.read(kind, action, query)
             before = self.db
             old_exports = self.exports() if self.target else set()
+            applying = False
             self.db = copy.deepcopy(before)
             try:
                 result = self.write(method, kind, action, query, body or {})
                 if self.db == before:
                     return result
-                if self.target:
+                if self.target or self.config.get("iscsi_chap_required"):
                     desired = self.exports()
-                    if desired != old_exports:
-                        self.target.apply(desired)
+                    if self.target and desired != old_exports:
+                        applying = True
+                        self.apply_exports(desired)
                 record(before, self.db)
                 self.storage.commit(self.db)
             except Exception:
                 self.db = before
                 try:
-                    if self.target:
-                        self.target.apply(old_exports)
+                    if applying:
+                        self.apply_exports(old_exports)
                     self.storage.discard(self.storage.staged)
                 except Exception:
                     logging.exception("Could not restore previous exports")
@@ -200,7 +227,7 @@ class Array:
                 raise
             try:
                 sync_directory(self.storage.root)
-                obsolete = set(before["files"].values()) - set(self.db["files"].values())
+                obsolete = self.storage.files(before) - self.storage.files(self.db)
                 self.storage.discard(obsolete)
             except OSError:
                 logging.exception("Check storage directory for old file generations")
@@ -446,22 +473,48 @@ class Array:
             return pair
         raise Fault("Unknown clone action")
 
+    def update_chap(self, row, data):
+        row.setdefault("USECHAP", "false")
+        if not {"USECHAP", "CHAPNAME", "CHAPPASSWORD"}.intersection(data):
+            return
+        key = row["ID"]
+        enabled = str(data.get("USECHAP")).lower()
+        if enabled == "true":
+            credentials = chap_credentials(data.get("CHAPNAME"), data.get("CHAPPASSWORD"))
+        elif enabled == "false" and "CHAPNAME" not in data and "CHAPPASSWORD" not in data:
+            credentials = None
+        else:
+            raise Fault("Invalid iSCSI CHAP request")
+        refs = self.db["chap"]
+        previous = self.storage.read_chap(key, refs[key]) if key in refs else None
+        if previous == credentials:
+            return
+        if any(ini == key for _, ini, *_ in self.exports()):
+            raise Fault("Detach all LUNs from this initiator before changing CHAP")
+        if credentials:
+            refs[key] = self.storage.prepare_chap(key, credentials)
+        else:
+            refs.pop(key, None)
+        row["USECHAP"] = enabled
+        self.db["version"] = self.catalog_version()
+
     def initiator(self, method, kind, action, data):
         key = data.get("ID", action)
         if kind == "fc_initiator":
+            if {"USECHAP", "CHAPNAME", "CHAPPASSWORD"}.intersection(data):
+                raise Fault("CHAP applies only to iSCSI")
             key = key.lower()
             if not any(key in values for values in self.config["fc"].values()):
                 raise Fault("Unknown initiator WWPN")
         else:
-            if not re.fullmatch(r"iqn\.[a-z0-9.:-]{1,215}", key):
+            if (not isinstance(key, str) or not INITIATOR_IQN.fullmatch(key)
+                    or action not in ("", key, "remove_iscsi_from_host")):
                 raise Fault("Invalid initiator IQN")
             if self.config["iqns"] and key not in self.config["iqns"]:
                 raise Fault("Unknown initiator IQN")
-            if str(data.get("USECHAP", "false")).lower() == "true":
-                raise Fault("CHAP is unsupported")
         row = self.db[kind].setdefault(key, dict(ID=key, TYPE=TYPES[kind]))
         if kind == "iscsi_initiator":
-            row["USECHAP"] = "false"
+            self.update_chap(row, data)
         if method == "PUT":
             if action in ("remove_fc_from_host", "remove_iscsi_from_host"):
                 row.pop("PARENTID", None)
