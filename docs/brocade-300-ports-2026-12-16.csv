@@ -1,0 +1,25 @@
+port,pod_licensed,disable_reason,speed_mode,diag,active,state_console,state_ssh,part,nm,temp_C,bias_mA,supply_mV,tx_dBm,rx_dBm,loss_sig_console,loss_sig_ssh
+0,yes,None,8G Auto,OK,DN,No_Light,No_Light,AJ716A,850,45,7.478,3305.6,-2.5,-34.0,2,2
+1,yes,None,8G Auto,OK,DN,No_Light,No_Light,AJ716A,850,47,7.418,3327.0,-2.5,-34.0,2,2
+2,yes,None,8G Auto,OK,DN,No_Light,No_Light,AJ716A,850,47,7.454,3314.2,-2.5,-28.2,2,2
+3,yes,None,8G Auto,OK,DN,No_Light,No_Light,AJ716A,850,46,7.112,3270.3,-2.5,-26.8,2,2
+4,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+5,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+6,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+7,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+8,yes,None,8G Auto,OK,DN,No_Light,No_Light,AJ716A,850,46,6.674,3295.9,-2.4,-30.0,2,2
+9,yes,None,8G Auto,OK,DN,No_Light,No_Light,AJ716A,850,48,8.004,3317.1,-2.5,-34.0,2,2
+10,yes,None,8G Auto,OK,DN,No_Light,No_Light,AJ716A,850,47,7.284,3357.2,-2.5,-30.5,2,2
+11,yes,None,8G Auto,OK,DN,No_Light,No_Light,AJ716A,850,44,7.808,3300.1,-2.5,-40.0,2,2
+12,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+13,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+14,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+15,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+16,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+17,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+18,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+19,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+20,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+21,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+22,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
+23,yes,None,8G Auto,OK,DN,No_Module,No_Module,,,,,,,,1,1
