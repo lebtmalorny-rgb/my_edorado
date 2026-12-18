@@ -81,6 +81,8 @@ sudo curl --noproxy '*' --cacert /var/lib/dorado/cert.pem -fsS -o /dev/null -w '
 
 Ожидаются `active`, слушатель `0.0.0.0:443` и `UI 200`. Если порт занят, имя процесса покажет `ss`, а причину отказа службы покажет `sudo journalctl -u dorado-monitor -b -n 20`.
 
+Если проверка на сервере проходит, а с Mac панель не открывается, проверьте [порт USB-C Ethernet, маршрут и ARP](EDORADO-CONNECT.ru.md). Сверьте также зону firewalld и адрес источника по инструкции ниже.
+
 ### Переход с ранее записанной флешки или установленной версии на 8443
 
 Если systemctl выводит `No files found` или `Unit dorado-monitor.service not found`, выполните `systemctl show dorado-monitor.service -p LoadState -p FragmentPath`. При `LoadState=not-found` сначала загрузитесь с SSD, подключите Transcend, смонтируйте её в `/mnt/rocky` и выполните `sudo bash /mnt/rocky/Dorado/install.sh`. Шаги монтирования приведены выше. При первой установке команда без аргумента выбирает V6, при повторной установке сохраняет профиль существующего массива. После двух строк `active` от `systemctl is-active dorado-lab dorado-monitor` переходите к настройке порта.
