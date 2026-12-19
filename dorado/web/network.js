@@ -20,7 +20,7 @@ const netUI=(()=>{
   const live=iscsi.filter(p=>p.sessions!==null).flatMap(p=>p.sessions);
   const sim=s.mode==='sim';
   const summary=`<section class="netStats">
-   ${chip('REST · управление',n.listen+':'+n.port,tag(local?'Только локально':n.listen==='0.0.0.0'?'Все адреса':'Задан IP',local?'neutral':'sim'))}
+   ${chip('REST · управление',n.listen+':'+n.port,tag(local?'Только локально':n.listen==='0.0.0.0'?'Все адреса':'Привязка к IP',local?'neutral':'sim'))}
    ${chip('Сетевые интерфейсы',active+' из '+n.links.length,'с сигналом')}
    ${chip('Fibre Channel',fcPorts(s).length,'портов Linux')}
    ${chip('Сеансы iSCSI',sim||!iscsi.length||iscsi.some(p=>p.sessions===null)?'—':live.length,sim?'Симуляция':!iscsi.length?'Нет порталов':iscsi.some(p=>p.sessions===null)?'Неполные данные':'по ACL в LIO')}
@@ -33,11 +33,19 @@ const netUI=(()=>{
          tab==='fc'?fibre(s):tab==='iscsi'?storage(s):cinder(s);
   const current=summary+warning+panel;
   if(previous!==current){
-   $('netSummary').innerHTML=summary+warning;
-   $('netPanel').innerHTML=panel;
+   repaint($('netSummary'),summary+warning);
+   repaint($('netPanel'),panel);
    previous=current;
   }
   for(const b of $('netTabs').children)b.setAttribute('aria-pressed',String(b.dataset.netTab===tab));
+ }
+ function addresses(d){
+  const v4=d.addresses.filter(a=>!a.includes(':'));
+  const v6=d.addresses.filter(a=>a.includes(':'));
+  const line=(label,cls,values,extra='')=>`<dt>${label}</dt><dd class="${cls}">${values.map(v=>`<code>${esc(v)}</code>`).join('<br>')||'—'}${extra}</dd>`;
+  // The IPv4 flag is per interface. It does not identify a lease for a particular address.
+  const dynamic=d.dynamic&&v4.length?tag(v4.length===1?'Динамический':'Есть динамический','neutral'):'';
+  return `<dl class="addresses">${line('IPv4','ipv4',v4,dynamic)}${line('MAC','mac',[d.mac])}${v6.length?line('IPv6','ipv6',v6):''}</dl>`;
  }
  function interfaces(s,can){
   const n=s.network, virtual=tab==='virtual';
@@ -50,19 +58,25 @@ const netUI=(()=>{
    s.occupied?'Изменение сети заблокировано. Настройте её на пустом массиве до подключения хостов и создания томов.':
    !s.up?'Для изменения сети требуется связь с массивом.':
    n.pending?'Сначала подтвердите или отмените предыдущее изменение.':
-   'Выберите интерфейс для настройки IPv4, MTU и маршрута. Порты с привязкой к REST или LIO защищены.';
+   'Порты с привязкой к REST или iSCSI защищены от изменения настроек через панель.';
+  const editable=d=>can&&!d.master&&!d.roles.length&&!n.links.some(l=>l.parent===d.name)&&['ether','vlan','bond'].includes(d.kind);
+  const actions=data.some(editable);
   const body=data.map(d=>{
    const type=d.master?'В составе '+esc(d.master):d.vlan?'VLAN '+esc(d.vlan)+' · '+esc(d.parent):d.bond?'Bond · '+esc(d.bond):esc(d.driver||d.kind);
-   const allowed=can&&!d.master&&!d.roles.length&&!n.links.some(l=>l.parent===d.name)&&['ether','vlan','bond'].includes(d.kind);
+   const roles=d.roles.map(r=>tag(r,'sim')).join(' ')||'—';
+   const edit=editable(d)?action('edit','Настроить',d.name):'';
    return `<tr><td><strong>${esc(d.name)}</strong><small>${type}</small></td>
+    <td>${addresses(d)}</td>
     <td>${!d.admin?tag('Отключён','neutral'):d.carrier?tag('Есть сигнал'):tag('Нет сигнала','bad')}<small>${d.speed?fmt(d.speed)+' Мбит/с':''}</small></td>
-    <td>${d.addresses.map(esc).join('<br>')||'—'}<small>${esc(d.mac)}${d.dynamic?' · DHCP':''}</small></td>
-    <td>${esc(d.mtu)}</td><td>${d.roles.map(r=>tag(r,'sim')).join(' ')||'—'}</td>
-    <td>${allowed?action('edit','Настроить',d.name):''}</td></tr>`;
+    <td><span class="compactLabel">MTU </span>${esc(d.mtu)}</td><td><span class="compactLabel">Службы </span>${roles}</td>
+    ${actions?'<td>'+edit+'</td>':''}</tr>`;
   }).join('');
-  const content=body?table(['Интерфейс','Линия','IP / MAC','MTU','Служба',''],body):empty(virtual?'VLAN и объединённых портов пока нет':'Нет доступных сетевых интерфейсов Linux');
-  return `<section>${heading(virtual?'VLAN и bond':'Сетевые интерфейсы',tools)}${content}${note(description)}
-   ${n.limited?note('Доступны только основные адреса IPv4 и маршруты из сетевого пространства процесса.'):''}</section>
+  const heads=['Интерфейс','Адреса','Линия','MTU','Службы'];
+  if(actions)heads.push('Действие');
+  const content=body?table(heads,body):empty(virtual?'VLAN и объединённых портов пока нет':'Нет доступных сетевых интерфейсов Linux');
+  return `<section class="netLinks">${heading(virtual?'VLAN и bond':'Сетевые интерфейсы',tools)}${content}${note(description)}
+   ${n.limited?note('Доступны только основные адреса IPv4 и маршруты из сетевого пространства процесса.'):
+    data.some(d=>d.addresses.some(a=>a.includes(':')))?note('Локальные адреса канала IPv6 (fe80::/10) скрыты.') : ''}</section>
    <section class="netGuide">${icon('network')}<div><strong>${virtual?'Два независимых пути iSCSI':'Связь с OpenStack'}</strong>
    <p>${virtual?'Для multipath используйте отдельные сети. Bond active-backup объединяет два интерфейса в один логический.':'Сначала назначьте адреса в Linux. Затем укажите адрес управления и порталы хранения в конфигурации Dorado Lab.'}</p></div>
    ${button('cinder','Схема Cinder →')}</section>`;

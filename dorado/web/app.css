@@ -395,3 +395,25 @@ main{container-type:inline-size}
  .rates>div+div{padding-left:8px}
  .rates b{font-size:18px}
 }
+
+/* Group all addresses of the same interface, including on small screens. */
+.addresses{grid-template-columns:auto minmax(0,1fr);align-items:baseline;gap:6px 12px;margin:0;white-space:normal}
+.addresses dt,.compactLabel{font:12px ui-monospace,monospace;color:var(--muted)}
+.addresses code{font:13px/1.5 ui-monospace,monospace;user-select:all}
+.addresses .tag{margin-left:7px;padding:2px 6px}
+.addresses .tag:before,.compactLabel{display:none}
+@container (max-width:920px){
+ .netLinks table,.netLinks tbody{display:block}
+ .netLinks thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .netLinks tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:14px;border-top:1px solid var(--line);align-items:center}
+ .netLinks td{display:block;white-space:normal;overflow-wrap:anywhere;border:0;padding:0;height:auto}
+ .netLinks td:nth-child(2){grid-area:2/1/3/3;background:#f4f7fb;padding:10px;border-radius:7px}
+ .netLinks td:nth-child(3){grid-area:1/2;text-align:right}
+ .netLinks td:nth-child(5){text-align:right}
+ .netLinks td:nth-child(6){grid-column:1/-1}
+ .netLinks td:empty{display:none}
+ .compactLabel{display:inline}
+ .addresses{gap:7px 9px}
+ .addresses .tag{margin-left:5px}
+ .addresses code{font-size:12px}
+}

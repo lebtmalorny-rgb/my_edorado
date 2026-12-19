@@ -22,6 +22,7 @@ def network_form(root, ui, page):
                   mac="52:54:00:11:00:0" + str(i), admin=True, carrier=i != 3, roles=[],
                   mtu=1500, driver="virtio_net", speed=10000, uuid=f"12345678-abcd-1234-1234-1234567890a{i}")
              for i in range(1, 4)]
+    ports[0].update(dynamic=True, addresses=["192.0.1.10/24", "2001:db8:1:2:3:4:5:6/64"])
     def inventory(config, directory):
         return dict(links=ports, editable=True, pending=network.pending(directory), container=False,
                     listen="127.0.0.1", port=8088, routes=[], limited=False)
@@ -51,6 +52,14 @@ def network_form(root, ui, page):
         page.fill("#netKey", admin)
         page.click("#netApply")
         expect(page.locator(".netPending")).to_have_count(0)
+        for width in (320, 390, 1280):
+            page.set_viewport_size(dict(width=width, height=844))
+            row = page.locator(".netLinks tbody tr").first
+            expect(row.locator(".mac")).to_have_text(ports[0]["mac"])
+            expect(row.locator(".ipv4")).to_contain_text("192.0.1.10/24")
+            expect(row.locator(".ipv4")).to_contain_text("Динамический")
+            expect(row.locator(".ipv6")).to_have_text("2001:db8:1:2:3:4:5:6/64")
+            assert row.evaluate("el => el.closest('.table').scrollWidth <= el.closest('.table').clientWidth")
         page.set_viewport_size(dict(width=390, height=844))
         for kind in ("bond", "vlan"):
             page.click(f'[data-net-action="{kind}"]')
