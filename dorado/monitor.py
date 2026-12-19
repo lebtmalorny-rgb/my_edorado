@@ -18,12 +18,14 @@ import time
 from . import network
 from .history import bindings
 from .model import iqn
+from .performance import Performance
 from .profiles import DEFAULT, PRODUCT, PROFILES, occupied
 from .target import probe
 
 WEB = Path(__file__).with_name("web")
 PAGES = {"/": ("index.html", "text/html"), "/app.css": ("app.css", "text/css"),
          "/app.js": ("app.js", "text/javascript"),
+         "/performance.js": ("performance.js", "text/javascript"),
          "/network.js": ("network.js", "text/javascript")}
 
 
@@ -68,7 +70,7 @@ def mapped_paths(data, config, key):
     return paths
 
 
-def snapshot(directory):
+def snapshot(directory, performance=None):
     config = json.loads((directory / "config.json").read_text())
     folder = Path(config.get("data_dir", directory / "data"))
     data = json.loads((folder / "array.json").read_text())
@@ -121,27 +123,43 @@ def snapshot(directory):
                           enabled=True, status=status, allowed=config["iqns"]))
     used = sum(v["size"] for v in volumes)
     provisioned = sum(v["size"] for v in volumes if v["kind"] == "lun")
-    return dict(pool=config["pool"], device=data["device"], mode=config["mode"],
-                profile=data.get("dorado_profile", DEFAULT), profiles=PROFILES, product=PRODUCT,
-                occupied=occupied(data), network=net,
-                total=capacity, used=used, provisioned=provisioned, free_disk=fs.free,
-                pool_stats=dict(pool_name=config["pool"], location_info=data["device"],
-                                total_capacity_gb=capacity / 2**30,
-                                free_capacity_gb=(capacity - used) / 2**30,
-                                provisioned_capacity_gb=provisioned / 2**30,
-                                thin_provisioning_support=True, thick_provisioning_support=False),
-                volumes=volumes, hosts=hosts, ports=ports, events=data.get("history", []),
-                mappings=len(pairs), up=rest_up(config), at=time.time())
+    state = dict(pool=config["pool"], device=data["device"], mode=config["mode"],
+                 profile=data.get("dorado_profile", DEFAULT), profiles=PROFILES, product=PRODUCT,
+                 occupied=occupied(data), network=net,
+                 total=capacity, used=used, provisioned=provisioned, free_disk=fs.free,
+                 pool_stats=dict(pool_name=config["pool"], location_info=data["device"],
+                                 total_capacity_gb=capacity / 2**30,
+                                 free_capacity_gb=(capacity - used) / 2**30,
+                                 provisioned_capacity_gb=provisioned / 2**30,
+                                 thin_provisioning_support=True, thick_provisioning_support=False),
+                 volumes=volumes, hosts=hosts, ports=ports, events=data.get("history", []),
+                 mappings=len(pairs), up=rest_up(config), at=time.time())
+    if performance is not None:
+        state["performance"] = performance.sample(state, folder, time.monotonic())
+    return state
 
 
 class Sampler:
     def __init__(self, directory):
         self.directory = directory
-        self.current = None
+        self.performance = Performance()
+        self.latest = (None, ())
         self.history = deque(maxlen=120)
         self.alerts = deque(maxlen=100)
         self.previous = {}
         self.lock = threading.Lock()
+
+    @property
+    def current(self):
+        return self.latest[0]
+
+    def report(self, scope):
+        state, history = self.latest
+        if not state or not scope:
+            return state
+        # The lookup is purely in memory. No request value is used as a path.
+        points = [dict(at=t, **values[scope]) for t, values in history if scope in values]
+        return dict(state, trend=dict(scope=scope, points=points))
 
     def sample(self):
         with self.lock:
@@ -149,15 +167,22 @@ class Sampler:
 
     def _sample(self):
         try:
-            state = snapshot(self.directory)
+            state = snapshot(self.directory, self.performance)
         except (OSError, KeyError, TypeError, ValueError):
-            self.current = None
+            self.latest = (None, ())
+            self.performance = Performance()
             return
         values = {"REST": "Online" if state["up"] else "Offline"}
         for link in state["network"]["links"]:
             values["Ethernet · " + link["name"]] = "Online" if link["carrier"] else "Linkdown"
         for row in state["ports"]:
             values[row["address"]] = row["status"]
+            if row["protocol"] == "FC":
+                metrics = state["performance"].get("fc:" + row["address"], {})
+                errors = {k: v["delta"] for k, v in metrics.get("errors", {}).items() if v["delta"]}
+                if errors:
+                    self.alerts.append(dict(at=state["at"], kind="port", action="errors",
+                                            name=row["address"], counters=errors))
         for name in self.previous.keys() | values.keys():
             value = values.get(name, "Missing")
             if self.previous and value != self.previous.get(name):
@@ -168,7 +193,14 @@ class Sampler:
         state["series"] = list(self.history)
         state["events"] = sorted([*state["events"], *self.alerts],
                                  key=lambda r: r["at"], reverse=True)[:300]
-        self.current = state
+        old, history = self.latest
+        if old and any(old[k] != state[k] for k in ("device", "mode", "profile")):
+            history = ()
+        # Omit initiator detail and cumulative errors from the 120-point window.
+        point = {scope: {k: v for k, v in row.items() if k not in ("fc", "errors")}
+                 for scope, row in state["performance"].items()}
+        history = tuple(item for item in history[-119:] if 0 <= state["at"] - item[0] <= 360)
+        self.latest = (state, history + ((state["at"], point),))
 
     def run(self):
         while True:
@@ -262,11 +294,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in PAGES:
             file, mime = PAGES[self.path]
             return self.reply(200, (WEB / file).read_bytes(), mime)
-        if self.path != "/api/state":
+        match = re.fullmatch(r"/api/state(?:\?performance=(array|disk|fc|fc:[0-9a-f]{16}|lun:[0-9a-f]{32}))?",
+                             self.path)
+        if not match:
             return self.reply(404, {})
         if not self.authenticated():
             return self.reply(401, {})
-        state = self.server.sampler.current
+        state = self.server.sampler.report(match[1])
         if not state or time.time() - state["at"] > 15:
             return self.reply(503, {})
         return self.reply(200, state)

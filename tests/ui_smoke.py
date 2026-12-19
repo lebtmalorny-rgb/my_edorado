@@ -64,6 +64,78 @@ def network_form(root, ui, page):
     ui.sampler.sample()
 
 
+def performance(root, array, ui, page):
+    from dorado.monitor import snapshot
+    from dorado.performance import Performance
+    from test_performance import A, B, counters
+    from dorado.target import wwpn
+
+    page.click("#link-performance", timeout=2400)
+    expect(page.locator("#performance")).to_contain_text("Симуляция")
+    expect(page.locator("#performance")).to_contain_text("IOPS")
+    lun = array.execute("POST", "lun", body=dict(NAME="fc <test>", PARENTID="0", CAPACITY=128))
+    sys = root / "sys"
+    data = snapshot(root)
+    data.update(mode="lio")
+    data["volumes"][0]["paths"] = [dict(protocol="FC", target_wwn=p) for p in (A, B)]
+    for i, port in enumerate((A, B)):
+        data["ports"][i].update(status="Online", speed="8 Gbit")
+        data["network"]["fc"][port] = dict(host="host" + str(i))
+    sample = Performance(sys=sys)
+    device = root.stat().st_dev
+    disk = sys / "dev/block" / f"{os.major(device)}:{os.minor(device)}"
+    base = sys / "kernel/config/target"
+    core = base / "core" / f"fileio_{10000 + int(data['device'][:6], 16)}"
+    start = data["at"] - 360
+    with patch("dorado.monitor.snapshot", return_value=data):
+        for i in range(121):
+            data["at"] = start + i * 3
+            swing = 3 * (i % 6)
+            counts = dict(read_mbytes=24 * i + swing, write_mbytes=9 * i)
+            counters(core / ("dl_" + lun["WWN"]) / "statistics/scsi_lu", num_cmds=300 * i, **counts)
+            for j, port in enumerate((A, B)):
+                path = base / "qla2xxx" / wwpn(port) / "tpgt_1/lun/lun_1/statistics/scsi_tgt_port"
+                counters(path, in_cmds=(240 if j == 0 else 60) * i,
+                         read_mbytes=18 * i + swing if j == 0 else 6 * i, write_mbytes=(6 if j == 0 else 3) * i)
+                counters(sys / f"class/fc_host/host{j}/statistics", tx_frames=3000 * i, rx_frames=900 * i,
+                         invalid_crc_count=2 if i == 120 and j == 0 else 0, link_failure_count=0)
+            counters(disk, stat=f"{i*90} 0 {i*49152} {i*90} {i*60} 0 {i*18432} {i*120} 1 {i*123} {i*500}")
+            data["performance"] = sample.sample(data, root, i * 3)
+            ui.sampler.sample()
+    assert len(ui.sampler.report("array")["trend"]["points"]) == 120
+    page.click("#refresh")
+    expect(page.locator("#perfPorts")).to_contain_text(A)
+    expect(page.locator("#perfPorts")).to_contain_text("+2")
+    page.select_option("#perfScope", "fc", timeout=2500)
+    expect(page.locator("#perfCharts")).to_contain_text(A)
+    expect(page.locator("#perfCharts")).to_contain_text(B)
+    expect(page.locator("#perfCharts svg.plot")).to_have_count(4)
+    page.click("#link-events")
+    expect(page.locator("#results")).to_contain_text("CRC +2")
+    page.click("#link-performance")
+    page.click(f'#perfPorts [data-scope="fc:{A}"]')
+    expect(page.locator("#perfScope")).to_have_value("fc:" + A)
+    expect(page.locator("#perfCharts")).to_contain_text("80")
+    expect(page.locator("#perfCharts")).to_contain_text("кадр")
+    expect(page.locator("#perfCharts svg.plot path.trace").first).to_be_visible()
+    page.select_option("#perfScope", "lun:" + lun["WWN"])
+    expect(page.locator("#perfPorts")).to_contain_text("LUN")
+    expect(page.locator("#perfCharts")).to_contain_text("100")
+    page.select_option("#perfScope", "disk")
+    expect(page.locator("#perfCharts")).to_contain_text("Задержка")
+    page.set_viewport_size(dict(width=390, height=844))
+    assert page.evaluate("document.body.scrollWidth") == 390
+    page.select_option("#perfScope", "fc:" + B)
+    expect(page.locator("#perfCharts")).to_contain_text("20")
+    assert page.evaluate("document.body.scrollWidth") == 390
+    assert not any(x in page.inner_text("#performance") for x in ("NaN", "undefined", "Infinity"))
+    page.set_viewport_size(dict(width=1280, height=800))
+    array.execute("DELETE", "lun/" + lun["ID"])
+    ui.sampler.sample()
+    page.click("#refresh")
+    expect(page.locator("#performance")).to_contain_text("Симуляция")
+
+
 def exercise(root, array, ui, page):
     errors = []
     page.on("pageerror", lambda error: errors.append(error.message))
@@ -71,6 +143,7 @@ def exercise(root, array, ui, page):
     page.fill("#password", (root / "monitor.password").read_text().strip())
     page.click("#login button")
     expect(page.locator(".profileBar")).to_contain_text("V600R005C11")
+    performance(root, array, ui, page)
     page.click("#link-network", timeout=1800)
     expect(page.locator("#network")).to_contain_text("Интерфейсы")
     expect(page.locator("#network")).to_contain_text("127.0.0.1")
@@ -143,4 +216,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         with closing(playwright.chromium.launch()) as chromium:
             run(Path(folder), chromium)
-    print("Profiles, network tabs, admin auth, pending change, rollback, journal and mobile layout OK")
+    print("FC performance, profiles, network tabs, admin auth, pending change, rollback, journal and mobile layout OK")

@@ -102,10 +102,19 @@ class MonitorTests(unittest.TestCase):
                 ui = UIClient(self.root, console)
                 self.assertEqual(401, ui.request("network", b"{}")[0])
                 self.assertEqual(401, ui.request("state")[0])
+                self.assertEqual(401, ui.request("state?performance=array")[0])
                 rest_password = (self.root / "password").read_bytes().strip()
                 self.assertEqual(401, ui.request("login", rest_password)[0])
                 ui.login()
                 state = ui.state()
+                self.assertIn("performance", state)
+                self.assertEqual("sim", state["performance"]["array"]["status"])
+                self.assertNotIn("trend", state)
+                self.assertEqual(404, ui.request("state?performance=../../config.json")[0])
+                code, report = ui.request("state?performance=array")
+                self.assertEqual(200, code)
+                self.assertEqual("array", report["trend"]["scope"])
+                self.assertEqual(state["at"], report["trend"]["points"][-1]["at"])
                 self.assertIn("network", state)
                 self.assertFalse(state["network"]["editable"])
                 self.assertEqual("127.0.0.1", state["network"]["listen"])
@@ -187,6 +196,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertIn("old", server.tokens)
                 self.assertEqual("v6", observer.state()["profile"])
                 self.assertEqual(200, switch())
+                self.assertEqual(1, len(ui.sampler.report("array")["trend"]["points"]))
                 self.assertFalse(server.tokens)
                 after = observer.request("state")[1]
                 self.assertEqual("v3", after["profile"])
@@ -227,6 +237,28 @@ class MonitorTests(unittest.TestCase):
         reopened = Array(self.root / "data", EXAMPLE)
         self.addCleanup(reopened.storage.lock.close)
         self.assertEqual(data["events"], reopened.db["history"])
+
+    def test_real_sampler_tracks_fc_errors_without_luns_and_discards_resets(self):
+        from dorado.performance import Performance
+        from dorado.storage import save
+        address = next(iter(EXAMPLE["fc"]))
+        save(self.root / "config.json", dict(EXAMPLE, mode="lio"))
+        sampler = Sampler(self.root)
+        sampler.performance = Performance(sys=self.root)
+        crc = self.root / "class/fc_host/host4/statistics/invalid_crc_count"
+        crc.parent.mkdir(parents=True)
+        hw = {address: dict(host="host4", state="Online")}
+        with patch("dorado.monitor.probe", return_value=hw), patch("dorado.monitor.rest_up", return_value=True):
+            for count in (9, 12, 12, 0):
+                crc.write_text(str(count))
+                sampler.sample()
+        alerts = [e for e in sampler.current["events"] if e["action"] == "errors"]
+        self.assertEqual(1, len(alerts))
+        self.assertEqual(address, alerts[0]["name"])
+        self.assertEqual({"invalid_crc_count": 3}, alerts[0]["counters"])
+        self.assertEqual(4, len(sampler.report("fc")["trend"]["points"]))
+        self.assertEqual("unmapped", sampler.current["performance"]["fc"]["status"])
+        self.assertFalse(self.array.db.get("history"))
 
     def test_no_fictitious_port_and_stale_data(self):
         sampler = Sampler(self.root)

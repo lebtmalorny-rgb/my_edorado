@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const paths = {
   dashboard:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  performance:'M3 3v17h18M6 14l4-5 4 3 6-8',
   volumes:'M4 6a8 3 0 1 1 16 0a8 3 0 1 1-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
   snapshots:'M8 3h12v13H8zM4 8v13h12M11 9h6M14 6v6',
   ports:'M7 4v6m10-6v6M5 10h14v3a7 7 0 0 1-14 0zM12 20v2',
@@ -15,7 +16,7 @@ const paths = {
   logout:'M10 4H4v16h6M10 12h11M16 7l5 5-5 5',
   arrow:'M4 12h15m-6-6 6 6-6 6'
 };
-const pages={dashboard:'Обзор',volumes:'Тома',snapshots:'Снимки',hosts:'Хосты',ports:'Порты',network:'Сеть',events:'Журнал событий',profiles:'Профиль массива'};
+const pages={dashboard:'Обзор',performance:'Производительность',volumes:'Тома',snapshots:'Снимки',hosts:'Хосты',ports:'Порты',network:'Сеть',events:'Журнал событий',profiles:'Профиль массива'};
 const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
 const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=x=>Number(x).toLocaleString('ru-RU',{maximumFractionDigits:2});
@@ -25,7 +26,7 @@ const tag=(x,kind='')=>`<span class="tag ${kind}">${esc(x)}</span>`;
 const more=k=>`<button class="more" data-page="${k}">Все ${icon('arrow')}</button>`;
 const heading=(label,extra='')=>`<div class="paneltitle"><h2>${label}</h2>${extra}</div>`;
 const empty=x=>`<div class="empty">${esc(x)}</div>`;
-const verbs={create:'Создан',delete:'Удалён',attach:'Подключён',detach:'Отключён',resize:'Расширен',rename:'Переименован',replace:'Обновлён',status:'Изменён',link:'Изменилось состояние',switch:'Изменён'};
+const verbs={create:'Создан',delete:'Удалён',attach:'Подключён',detach:'Отключён',resize:'Расширен',rename:'Переименован',replace:'Обновлён',status:'Изменён',link:'Изменилось состояние',errors:'Ошибки FC',switch:'Изменён'};
 const nouns={lun:'том',snapshot:'снимок',host:'хост',mapping:'том',port:'порта',profile:'профиль'};
 const status={Online:'В сети',Disabled:'Отключён',Offline:'Нет связи',Enabled:'Включён',Simulated:'Симуляция',Unknown:'Нет данных',Missing:'Не найден',Linkdown:'Нет сигнала'};
 let state=null, paused=false, loading=false, rows=[], page='dashboard', seq=0;
@@ -50,7 +51,7 @@ function table(labels,body){
  return `<div class="table"><table><thead><tr>${labels.map(l=>'<th>'+l+'</th>').join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 function events(items,full){
- return items.map(e=>`<div class="event"><b class="dot ${esc(e.action)}"></b><div><strong>${esc(verbs[e.action])} ${esc(nouns[e.kind])}</strong><small>${esc(e.name)}${e.host?' → '+esc(e.host):''}${e.status?' · '+esc(status[e.status]||e.status):''}${e.size?' · '+size(e.size):''}</small></div><time>${time(e.at,full)}</time></div>`).join('') || empty('Пока нет событий');
+ return items.map(e=>`<div class="event"><b class="dot ${esc(e.action)}"></b><div><strong>${esc(verbs[e.action])} ${esc(nouns[e.kind])}</strong><small>${esc(e.name)}${e.counters?perfUI.describe(e.counters):''}${e.host?' → '+esc(e.host):''}${e.status?' · '+esc(status[e.status]||e.status):''}${e.size?' · '+size(e.size):''}</small></div><time>${time(e.at,full)}</time></div>`).join('') || empty('Пока нет событий');
 }
 function portTag(p){
  const cls=p.status==='Simulated'?'sim':(['Online','Enabled'].includes(p.status)?'':'bad');
@@ -124,8 +125,10 @@ function render(){
  $('overview').hidden=page!=='dashboard';
  $('profiles').hidden=page!=='profiles';
  $('network').hidden=page!=='network';
- $('list').hidden=['dashboard','profiles','network'].includes(page);
+ $('performance').hidden=page!=='performance';
+ $('list').hidden=['dashboard','profiles','network','performance'].includes(page);
  $('view').textContent=s.preview?'Снимок':page==='profiles'?'Эмуляция REST':'Наблюдатель';
+ if(page==='performance'){perfUI.render(s);return}
  if(page==='network'){netUI.render(s);return}
  if(page==='profiles'){renderProfiles(s);return}
  if(page==='dashboard'){
@@ -133,7 +136,7 @@ function render(){
    card('volumes','Тома',volumes.length+' <span>· '+size(s.provisioned)+'</span>',mapped+' назначено хостам'),
    card('snapshots','Снимки',snapshots.length+' <span>· '+size(s.used-s.provisioned)+'</span>','Учтены в пуле'),
    card('hosts','Хосты',s.hosts.length,'Назначений LUN · '+s.mappings)];
-  $('overview').innerHTML=profileBar(s)+`<div class="cards">${cards.join('')}</div><div class="board">
+  $('overview').innerHTML=profileBar(s)+`<div class="cards">${cards.join('')}</div>${perfUI.summary(s)}<div class="board">
    <div class="column">${chart(s)}<section>${heading('Тома',more('volumes'))}${showRows('volumes',volumes.slice(-6).reverse(),true)}</section></div>
    <div class="column"><section>${heading('Порты',more('ports'))}${showRows('ports',s.ports.slice(0,4),true)}</section>
    <section>${heading('Последние события',more('events'))}${events(s.events.slice(0,5),false)}</section></div></div>`;
@@ -169,9 +172,10 @@ function route(){
  const hash=location.hash.slice(1);
  page=Object.hasOwn(pages,hash)?hash:'dashboard';
  $('filter').value='';render();
+ if(page==='performance'&&state&&!paused)update();
 }
 function showAuth(){
- netUI.clear();
+ netUI.clear();perfUI.clear();
  $('switch').close();$('profileMessage').hidden=true;
  seq++;state=null;rows=[];$('app').hidden=true;$('auth').hidden=false;$('password').focus();
  $('details').close();$('overview').replaceChildren();$('results').replaceChildren();$('detailBody').replaceChildren();
@@ -179,9 +183,9 @@ function showAuth(){
 async function update(){
  if(loading)return;
  loading=true;
- const current=seq;
+ const current=seq, query=perfUI.query();
  try{
-  const resp=await fetch('/api/state',{cache:'no-store',signal:AbortSignal.timeout(7500)});
+  const resp=await fetch('/api/state'+query,{cache:'no-store',signal:AbortSignal.timeout(7500)});
   if(current!==seq)return;
   if(resp.status===401){showAuth();return}
   if(!resp.ok)throw Error();
@@ -193,7 +197,10 @@ async function update(){
   $('app').hidden=false;$('auth').hidden=true;
   $('notice').textContent=state?'Связь с сервером прервана. Показаны последние полученные данные.':'Нет свежих данных массива. Повторяем подключение…';
   $('notice').hidden=false;
- }finally{loading=false}
+ }finally{
+  loading=false;
+  if(current===seq&&state&&!paused&&page==='performance'&&query!==perfUI.query())update();
+ }
 }
 const post=(action,body='')=>fetch('/api/'+action,{method:'POST',headers:{'X-Dorado':'monitor'},body});
 $('login').onsubmit=async e=>{
@@ -253,7 +260,7 @@ $('app').onclick=e=>{
  else if(button.dataset.page==='pool')details();
  else location.hash=button.dataset.page;
 };
-netUI.init();
+netUI.init();perfUI.init();
 window.addEventListener('hashchange',route);
 route();update();
 setInterval(()=>{if(!paused&&$('auth').hidden&&!document.hidden)update()},3000);

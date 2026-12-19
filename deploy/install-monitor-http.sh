@@ -34,12 +34,16 @@ if ! systemctl is-active --quiet "$unit" && ss -Hltn 'sport = :80' | \
     echo "TCP 80 is in use on $server. Check ss -ltnp before enabling the HTTP panel." >&2
     exit 1
 fi
-staged=$(mktemp /opt/dorado-lab/dorado/.monitor-XXXXXXXX)
-trap 'rm -f -- "$staged"' EXIT
-install -m 0644 dorado/monitor.py "$staged"
-mv -f -- "$staged" /opt/dorado-lab/dorado/monitor.py
+# Keep the shared HTTPS web assets unchanged when only enabling the HTTP listener.
+for src in dorado/performance.py dorado/monitor.py; do
+    staged=$(mktemp /opt/dorado-lab/dorado/.monitor-XXXXXXXX)
+    trap 'rm -f -- "$staged"' EXIT
+    install -m 0644 "$src" "$staged"
+    mv -f -- "$staged" "/opt/dorado-lab/$src"
+    restorecon "/opt/dorado-lab/$src"
+done
 install -m 0644 deploy/dorado-monitor-http@.service /etc/systemd/system/
-restorecon /opt/dorado-lab/dorado/monitor.py /etc/systemd/system/dorado-monitor-http@.service
+restorecon /etc/systemd/system/dorado-monitor-http@.service
 systemctl daemon-reload
 systemctl restart "$unit"
 curl --noproxy '*' --fail --silent --show-error --retry 5 --retry-connrefused \
