@@ -1,5 +1,5 @@
 *{box-sizing:border-box}
-:root{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;color:#172841;background:#f2f5f9;font-size:14px;--muted:#52667e;--line:#e2e8ef;--a:#006e73;--green:#116749;--navy:#112540;--teal:#00767a}
+:root{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;color:#172841;background:#f2f5f9;font-size:14px;--muted:#52667e;--line:#e2e8ef;--edge:#687f93;--a:#006e73;--green:#116749;--navy:#112540;--teal:#00767a}
 body,h1,h2,p{margin:0}
 [hidden]{display:none!important}
 button,input{font:inherit}
@@ -66,11 +66,11 @@ section,.card{background:white;border:1px solid var(--line);box-shadow:0 2px 3px
 .chart{padding:5px 20px 17px}
 .plot{display:block;width:100%;height:122px;stroke-width:1;overflow:visible}
 .graph{padding:8px 3px 0 0;position:relative;margin-left:52px}
-.graph span{position:absolute;right:calc(100% + 8px);font-size:10px;white-space:nowrap;color:var(--muted)}
+.graph span{position:absolute;right:calc(100% + 8px);font-size:12px;white-space:nowrap;color:var(--muted)}
 .graph span:first-of-type{top:1px}
 .graph span:nth-of-type(2){top:47%}
 .graph span:nth-of-type(3){bottom:-3px}
-.axis{font-size:11px;color:var(--muted);margin:9px 0 0 52px;display:flex;justify-content:space-between}
+.axis{font-size:12px;color:var(--muted);margin:9px 0 0 52px;display:flex;justify-content:space-between}
 .legend{color:var(--a);font-size:12px;display:flex;gap:6px;align-items:center}
 .legend:before,.tag:before,.dot{content:"";display:inline-block;border-radius:50%;background:currentColor;width:6px;height:6px;flex-shrink:0}
 .tag{display:inline-flex;gap:6px;align-items:center;line-height:1.35;white-space:nowrap;font-size:12px;padding:4px 8px;border-radius:6px;background:#e8f7f0;color:var(--green);font-weight:500}
@@ -108,10 +108,13 @@ dt{overflow-wrap:anywhere}
 .dot.link{background:#eb9a38}
 time{color:var(--muted);font:11px ui-monospace,monospace;padding-top:2px}
 .event small{overflow-wrap:anywhere;line-height:1.45}
-.tools{padding:16px 18px;justify-content:space-between}
-input{border:1px solid #8192a6;background:white;color:inherit;padding:11px 12px;border-radius:8px;width:100%;min-width:0}
+.tools{padding:16px 18px;flex-wrap:wrap}
+input{border:1px solid var(--edge);background:white;color:inherit;padding:11px 12px;border-radius:8px;width:100%;min-width:0}
 :focus-visible{outline:2px solid var(--teal);outline-offset:1px}
-#filter{width:min(460px,70%)}
+#filter{flex:1 1 190px;max-width:460px}
+#matches{margin-left:auto}
+#statusFilter{min-width:0;max-width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--edge);background:white;font:inherit;color:inherit}
+#list .port{flex-wrap:wrap}
 .empty{padding:32px 22px;text-align:center;color:var(--muted);line-height:1.65;font-size:13px}
 dialog{border:0;border-radius:15px;padding:25px 28px;max-width:min(590px,94vw);width:100%;color:inherit}
 dialog::backdrop{background:#0f213f66}
@@ -151,7 +154,7 @@ dt{color:var(--muted)}
 #switch p{margin:15px 0}
 #switch h2{font-size:21px;margin-top:0}
 #switch button{float:none;font-size:14px;margin-top:0}
-#switch .actions{display:flex;gap:10px;justify-content:flex-end}
+#switch .actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end}
 #switch input{margin:8px 0}
 #switch small{display:block;overflow-wrap:anywhere}
 #switch #switchError{color:#a64717}
@@ -174,9 +177,46 @@ dt{color:var(--muted)}
 .netGuide svg{width:25px;height:25px;color:var(--a)}
 .netGuide strong,.netPending strong{display:block;margin-bottom:4px}
 .netGuide button,.netAction,.netHint button{font-weight:600;font-size:13px;color:var(--a)}
-.netAction{border:1px solid #bcdbdd;margin-left:6px}
+.netAction{border:1px solid var(--edge);margin-left:6px}
 td .netAction{padding:6px 10px;min-height:32px}
 .netPending,#netStatus{border-radius:10px;background:#e0f5f1;color:#075954}
+.netPending,#profileMessage.warning,#netConflict,#listContext{background:#fff3e2;color:#863900}
+#netConflict,#listContext{font-size:13px;line-height:1.55;padding:12px 16px;overflow-wrap:anywhere}
+#netConflict{border-radius:8px;margin-bottom:15px}
+#netDiff{white-space:pre-line;font-variant-numeric:tabular-nums}
+#netDiff::first-line{font-weight:600}
+#netDialog #netRebase{display:block;margin-top:7px}
+#netDialog [aria-invalid=true]{border-color:#a64717}
+#netDialog .netInputs #netError{margin:4px 0 0}
+#netPanel .netLimit{color:#863900;white-space:normal;max-width:215px;line-height:1.45}
+#listContext{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;border-radius:12px 12px 0 0}
+#listContext button,#netConflict button,.netPending button{background:white;overflow-wrap:anywhere}
+#listContext button:hover,#netConflict button:hover,.netPending button:hover{background:#eaf3f5}
+#pointTools{display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px;margin-bottom:16px}
+#pointPick{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;flex:1 1 450px;min-width:0}
+#pointTime{font-size:13px;font-weight:550;line-height:1.5}
+#pointDetails{flex:1 0 100%;min-width:0}
+#pointDetails summary{font-size:13px;font-weight:550;min-height:28px;line-height:28px;cursor:pointer;color:var(--a);width:fit-content}
+#pointValues dl{grid-template-columns:minmax(155px,1fr) minmax(0,2.3fr);margin:5px 0 0;gap:7px 15px;padding:15px 18px;background:white;border-radius:9px}
+#pointValues dd{font-weight:550}
+.portPoll{padding:0 20px 12px;font-size:12px;color:var(--muted)}
+.utilTools,.emptyDisk{display:flex;gap:8px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 18px;font-size:13px}
+.utilTools{border-top:1px solid var(--line);color:var(--muted)}
+.emptyDisk{padding-block:18px;justify-content:flex-start}
+.emptyDisk p{margin-right:auto}
+.utilTools button:disabled{color:var(--muted);cursor:default}
+.utilTools button[aria-pressed=true]{background:#eaf7f6}
+@media(max-width:560px){
+ #pointPick{gap:6px}
+ #pointTime{width:100%}
+ #pointValues dl{grid-template-columns:1fr;gap:2px}
+ #pointValues dd+dt{margin-top:6px}
+ #pointPick .netAction{margin:0;padding:6px}
+ #pointTools #perfPoint{min-width:110px}
+}
+#perfPoint{flex:1;min-width:145px;padding:0;height:26px;margin:0;accent-color:var(--a)}
+#pointValues{line-height:1.55;overflow-wrap:anywhere}
+#perfCharts .cursor{stroke:#52667e;stroke-width:1.5;pointer-events:none}
 #netStatus{padding:13px 18px;margin-bottom:15px;font-size:13px}
 .netPending .netAction:last-child{background:var(--a);color:white}
 .netFlow{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:20px 24px 30px}
@@ -191,8 +231,22 @@ td .netAction{padding:6px 10px;min-height:32px}
 #netDialog label{font-size:13px;display:block;min-width:0}
 #netDialog small{overflow-wrap:anywhere}
 .netInputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-#netDialog input,#netDialog select{display:block;width:100%;border:1px solid #8192a6;padding:10px 9px;margin:6px 0 4px;background:white;font:inherit;border-radius:7px;color:inherit}
-#netDialog :disabled{background:#f4f6fa;color:#8d9cae}
+.netInputs>div{min-width:0}
+#netDialog input,#netDialog select{display:block;width:100%;border:1px solid var(--edge);padding:10px 9px;margin:6px 0 4px;background:white;font:inherit;border-radius:7px;color:inherit}
+#netDialog :disabled{background:#f4f6fa;color:var(--muted);cursor:not-allowed}
+#netDialog #netModeNote:not(:empty){display:block;margin:5px 0;line-height:1.45}
+#netPlan{background:#f2f6fa;padding:10px 13px;margin-top:12px;font-size:13px;border-radius:8px;line-height:1.5;overflow-wrap:anywhere}
+.netCompare{display:grid;gap:4px;font-size:13px;line-height:1.5;color:#344c63;overflow-wrap:anywhere}
+.netCompare b{display:inline-block;margin-right:4px;color:var(--ink)}
+.netMismatch{font-weight:600;color:#863900}
+.netPending .netCompare{margin-block:7px}
+#netDialog .actions{padding-block:8px 0}
+#netDialog #netHelp{margin:10px 0}
+#netDialog #netError:empty{margin:6px 0}
+@media(max-width:560px),(max-height:690px){
+ #netDialog .actions{position:sticky;bottom:0;background:white;padding:10px 0;border-top:1px solid var(--line);box-shadow:0 25px 0 white;margin-bottom:-6px}
+ #netDialog :is(input,select){scroll-margin-bottom:106px}
+}
 #netDialog #netError{color:#a64717}
 @media(max-width:1080px){.netStats{grid-template-columns:1fr 1fr;row-gap:16px}.netStat:nth-child(3){border-left:0}.netFlow{flex-direction:column}.netFlow b{width:100%}}
 @media(max-width:560px){.netInputs{grid-template-columns:1fr}.netStat{padding:0 12px}.netStat:first-child strong{font-size:13px}.netStat strong{font-size:19px}.netStat .tag{font-size:11px}.netGuide,.netPending,.netHint{padding:13px}.netAction{margin:3px}#netDialog{padding:21px 17px}}
@@ -208,7 +262,7 @@ aside{overflow-y:auto}
 .perfTools{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px}
 .perfTools small{margin-left:auto}
 .perfTools label{font-weight:550}
-#perfScope{font:inherit;color:inherit;padding:10px 12px;background:white;border:1px solid #8192a6;border-radius:8px;width:min(435px,100%);min-width:0;text-overflow:ellipsis}
+#perfScope{font:inherit;color:inherit;padding:10px 12px;background:white;border:1px solid var(--edge);border-radius:8px;width:min(435px,100%);min-width:0;text-overflow:ellipsis}
 #perfCharts .paneltitle,#perfPorts .paneltitle{flex-wrap:wrap;gap:6px}
 #perfCharts .paneltitle{min-height:48px;padding-bottom:7px}
 #perfCharts .graph,#perfCharts .axis{margin-left:64px}
@@ -226,11 +280,27 @@ aside{overflow-y:auto}
 .trace.line0{stroke-width:2.6}
 .trace.line1,.trace.line4{stroke-dasharray:7 4}
 .trace.line2,.trace.line5{stroke-dasharray:1 4}
-.legend.line1:before,.legend.line4:before{border-radius:0}
-.legend.line2:before,.legend.line5:before{border-radius:1px;transform:rotate(45deg)}
+.legend[class*="line"]::before{background:none;width:22px;height:0;border-radius:0;border-top:3px solid currentColor}
+.legend.line1::before,.legend.line4::before{border-top-style:dashed}
+.legend.line2::before,.legend.line5::before{border-top-style:dotted}
+@media(forced-colors:active){
+ .trace,.legend[class*="line"]::before{color:CanvasText}
+ .trace{stroke:CanvasText}
+ #perfCharts .cursor{stroke:Highlight}
+}
+@container (max-width:520px){
+ .rates .legend{display:block}
+ .rates .legend::before{display:block;margin-bottom:5px}
+}
 .perfSelected button:before{content:"✓"}
 .perfSelected td:first-child{box-shadow:inset 3px 0 var(--a)}
 .perfErrors td{padding-block:5px;height:29px}
+@media(max-width:560px){
+ .perfErrors th,.perfErrors td{white-space:normal;overflow-wrap:anywhere;padding-inline:8px}
+ .perfErrors th:nth-child(2){white-space:nowrap}
+ .perfErrors th:last-child{width:32%}
+ .perfErrors td:not(:first-child),.perfErrors th:not(:first-child){text-align:right}
+}
 #perfPorts .table{border-radius:0}
 #perfPorts>section{margin-top:16px}
 #perfPorts th,#perfPorts td{padding-inline:12px}
@@ -256,12 +326,16 @@ aside{overflow-y:auto}
 .allocated{color:#00767a}
 .snap{color:#5965bd}
 .free{color:#dee7f0}
+.ring .freeEdge{stroke:var(--edge);stroke-width:13}
+.ring .ringDivider{stroke:white}
+.breakdown i.allocated{border-radius:50%}
+.breakdown i.snap{border-radius:1px;transform:rotate(45deg)}
 .breakdown{display:grid;gap:12px;flex:1;min-width:min(100%,155px);font-size:13px}
 .breakdown>div{display:flex;align-items:center;gap:7px}
 .breakdown>div:first-child{padding-bottom:12px;border-bottom:1px solid var(--line);font-weight:600}
 .breakdown b{margin-left:auto;font-weight:600;text-align:right}
 .breakdown i{width:8px;height:8px;border-radius:2px;background:currentColor}
-.breakdown i.free{outline:1px solid #99aabe}
+.breakdown i.free{outline:1px solid var(--edge)}
 .footline{display:flex;flex-wrap:wrap;align-items:center;gap:5px 10px;border-top:1px solid var(--line);padding:10px 18px;min-height:40px;font-size:12px;line-height:1.45;color:var(--muted)}
 .footline b,.footline span{margin-left:auto;white-space:nowrap}
 .footline b{color:#223754}
@@ -360,7 +434,7 @@ aside{overflow-y:auto}
  .card{padding:9px}
  .card .chipIcon{background:transparent;top:5px;right:4px}
  .breakdown{min-width:138px;font-size:12px}
- .graph span,.axis{font-size:10px}
+ .axis span:nth-child(2){display:none}
  .badge{display:none}
  #overview .port{grid-template-columns:minmax(0,1fr) auto}
  #overview .port .tag{grid-area:1/2}
@@ -421,7 +495,7 @@ main{container-type:inline-size}
 /* Storage pools */
 #poolTools{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:16px}
 #poolTools label{font-weight:550}
-#poolSelector{font:inherit;color:inherit;border:1px solid #8192a6;background:white;border-radius:8px;padding:9px 12px;max-width:100%;min-width:0}
+#poolSelector{font:inherit;color:inherit;border:1px solid var(--edge);background:white;border-radius:8px;padding:9px 12px;max-width:100%;min-width:0}
 #poolContext{flex:1;min-width:min(270px,100%);line-height:1.5}
 #poolMissing{padding:16px;background:#fff2e5;color:#92400e}
 #poolTable{margin-top:16px}

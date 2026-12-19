@@ -157,6 +157,17 @@ class MonitorTests(unittest.TestCase):
                     self.assertEqual(400, send(action="arbitrary"))
                     self.assertEqual(400, send())
                     self.assertEqual(409, send(action="confirm", data=dict(id="expired")))
+                    # Field codes survive the local socket and HTTPS, without echoing submitted values.
+                    link = dict(name="ens1", kind="ether", addresses=[], uuid=None, mtu=1500)
+                    inventory = dict(editable=True, links=[link], routes=[])
+                    with patch.object(network, "inventory", return_value=inventory):
+                        spec = dict(kind="edit", device="ens1", uuid=None, role="management",
+                                    address="192.0.2.11/24", mtu=1500, gateway="198.51.100.1", route="")
+                        payload = dict(action="apply", spec=spec, expected=network.revisions(inventory), password=key)
+                        self.assertEqual((400, {"field": "gateway"}),
+                                         client.request("network", json.dumps(payload).encode()))
+                        payload["password"] = "wrong"
+                        self.assertEqual((403, {}), client.request("network", json.dumps(payload).encode()))
                     self.array.execute("POST", "lun", body=dict(NAME="busy", PARENTID="0", CAPACITY=128))
                     self.assertEqual(409, send())
             finally:
@@ -164,6 +175,52 @@ class MonitorTests(unittest.TestCase):
                 server.shutdown()
                 for worker in workers:
                     worker.join()
+
+    def test_network_rechecks_both_revisions_before_creating_checkpoint(self):
+        from dorado import network
+        self.array.config = dict(EXAMPLE, port=0)
+        links = [dict(name=name, kind="ether", addresses=[], uuid=None, mtu=1500,
+                      roles=[], mac="02:00:00:00:00:0" + str(i), carrier=True)
+                 for i, name in enumerate(("ens1", "ens2"))]
+        routes = []
+        with Server(self.array, self.root) as server, Console(("127.0.0.1", 0), self.root) as ui, \
+                patch.object(network, "enabled", return_value=True), \
+                patch.object(network, "inventory", return_value=dict(editable=True, links=links, routes=routes)), \
+                patch.object(network, "run", return_value=""), \
+                patch.object(network, "bus", return_value='o "/org/freedesktop/NetworkManager/Checkpoint/1"') as bus:
+            observer = UIClient(self.root, ui)
+            key = (self.root / "network.password").read_text().strip()
+            thread = threading.Thread(target=ui.serve_forever, daemon=True)
+            thread.start()
+            try:
+                observer.login()
+                result = observer.state()["network"]
+                self.assertIn("revisions", result)
+                before = result["revisions"]
+                spec = dict(kind="bond", device="ens1", second="ens2", uuid=None, name="bond0",
+                            role="iscsi", address="198.51.100.10/24", mtu=1500, gateway="", route="")
+                request = dict(action="apply", password=key, spec=spec)
+                self.assertEqual(400, server.change_network(request))
+                request["expected"] = before
+                links[1]["mtu"] = 9000
+                self.assertEqual(409, server.change_network(request))
+                links[1]["mtu"] = 1500
+                links[0]["addresses"] = ["192.0.2.4/24"]
+                self.assertEqual(409, server.change_network(request))
+                links[0]["addresses"] = []
+                routes.append(dict(dev="ens1", dst="default", gateway="192.0.2.1"))
+                self.assertEqual(409, server.change_network(request))
+                routes.clear()
+                links[1]["profile_version"] = "new-saved-settings"
+                self.assertEqual(409, server.change_network(request))
+                self.assertFalse(bus.called)
+                request["expected"] = observer.state()["network"]["revisions"]
+                links[0]["carrier"] = False
+                self.assertEqual(200, server.change_network(request))
+                self.assertEqual("bond0", network.pending(self.root)["device"])
+            finally:
+                ui.shutdown()
+                thread.join()
 
     def test_profile_admin_and_restart(self):
         self.array.config = dict(EXAMPLE, port=0)

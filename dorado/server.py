@@ -36,6 +36,9 @@ class ProfileHandler(StreamRequestHandler):
                 status = self.server.rest.change_profile(**request)
             else:
                 raise ValueError
+        except network.FieldError as exc:
+            # Legacy monitors read the first four bytes as an integer.
+            status = "400 " + exc.field if exc.field in network.FieldError.fields else 400
         except Fault as exc:
             status = exc.code
         except (TypeError, ValueError, RecursionError):
@@ -94,14 +97,27 @@ class Server(ThreadingHTTPServer):
             return error
         action = request.get("action")
         with self.array.lock:
-            if action == "apply" and set(request) == {"action", "password", "spec"}:
+            if action == "apply":
                 config = self.array.config
                 if occupied(self.array.db) or network.pending(directory):
                     return 409
+                if set(request) != {"action", "password", "spec", "expected"}:
+                    return 400
+                spec, expected = request["spec"], request["expected"]
+                if not isinstance(spec, dict) or not isinstance(expected, dict):
+                    return 400
+                names = [spec.get("device")]
+                if spec.get("kind") == "bond":
+                    names.append(spec.get("second"))
+                if not all(isinstance(name, str) for name in names) or set(names) != set(expected):
+                    return 400
                 current = network.inventory(config, directory)
                 if not current["editable"]:
                     return 503
-                network.apply(directory, request["spec"], current["links"], config)
+                versions = network.revisions(current)
+                if any(name not in versions or expected[name] != versions[name] for name in names):
+                    return 409
+                network.apply(directory, spec, current["links"], config)
             elif action in ("confirm", "rollback") and set(request) == {"action", "password", "id"}:
                 if not network.pending(directory):
                     return 409

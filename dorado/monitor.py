@@ -106,6 +106,8 @@ def snapshot(directory, performance=None):
     except OSError:
         hardware = {}
     net = network.inventory(config, directory)
+    if net["editable"]:
+        net["revisions"] = network.revisions(net)
     net["fc"] = hardware
     if sim:
         hardware = {}
@@ -306,7 +308,12 @@ class Handler(BaseHTTPRequestHandler):
                 sock.sendall((b"N" if net else b"") + body)
                 sock.shutdown(socket.SHUT_WR)
                 with sock.makefile("rb") as stream:
-                    code = int(stream.read(4))
+                    reply = stream.read(48).split()
+                    code = int(reply[0]) if reply else 503
+                    if net and code == 400 and len(reply) == 2:
+                        field = reply[1].decode("ascii")
+                        if field in network.FieldError.fields:
+                            return self.reply(400, {"field": field})
         except (ValueError, OSError):
             return self.reply(503, {})
         if code in (200, 409):

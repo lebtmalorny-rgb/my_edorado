@@ -82,6 +82,19 @@
      <small id="perfWindow"></small>
     </div>
     <p id="perfInfo" class="explain"></p>
+    <div id="perfEmpty" hidden></div>
+    <div id="pointTools" hidden>
+     <div id="pointPick">
+      <label for="perfPoint" id="pointTime">Замер</label>
+      <input id="perfPoint" aria-label="Замер на графиках" type="range" min="0" step="1">
+      <button type="button" class="netAction" id="latestPoint" hidden>К последнему</button>
+     </div>
+     <button type="button" class="netAction" id="portEvents" hidden>События порта за 6 минут</button>
+     <details id="pointDetails">
+      <summary>Все значения замера</summary>
+      <div id="pointValues"></div>
+     </details>
+    </div>
     <div id="perfCharts" class="pair"></div>
     <div id="perfPorts"></div>
    </div>
@@ -92,7 +105,15 @@
     <div id="netPanel"></div>
    </div>
    <section id="list" hidden>
-    <div class="tools"><input id="filter" type="search" placeholder="Поиск" aria-label="Поиск по разделу"><span id="matches"></span></div>
+    <div id="listContext" hidden>
+     <span><span id="contextText" role="status"></span><span id="contextAt"></span></span>
+     <button class="netAction" id="restoreFilter"></button>
+    </div>
+    <div class="tools">
+     <input id="filter" type="search" placeholder="Поиск" aria-label="Поиск по разделу">
+     <select id="statusFilter" aria-label="Состояние" hidden></select>
+     <span id="matches"></span>
+    </div>
     <div id="results"></div>
    </section>
   </div>
@@ -103,23 +124,34 @@
  <form id="switchForm">
   <h2 id="switchTitle"></h2>
   <p id="transition"></p>
-  <p>Перед сменой остановите тестовый backend Cinder. Сеансы REST завершатся. После смены запустите backend заново, чтобы драйвер перечитал версию массива.</p>
-  <label for="adminKey">Пароль смены профиля</label>
-  <input id="adminKey" type="password" autocomplete="off" required maxlength="128">
-  <small>Хранится на сервере в /var/lib/dorado/profile.password</small>
+  <div id="profileAuth">
+   <p>Перед сменой остановите тестовый backend Cinder. Сеансы REST завершатся. После смены запустите backend заново, чтобы драйвер перечитал версию массива.</p>
+   <label for="adminKey">Пароль смены профиля</label>
+   <input id="adminKey" type="password" autocomplete="off" required maxlength="128">
+   <small>Хранится на сервере в /var/lib/dorado/profile.password</small>
+  </div>
   <p id="switchError" role="alert"></p>
-  <div class="actions"><button type="button" id="cancel">Отмена</button><button class="primary" id="apply" type="submit">Сменить профиль</button></div>
+  <div class="actions"><button type="button" id="cancel">Отмена</button>
+   <button type="button" id="verifyProfile" class="primary" hidden>Проверить профиль</button>
+   <button class="primary" id="apply" type="submit">Сменить профиль</button></div>
  </form>
 </dialog>
 <dialog id="netDialog" aria-labelledby="netTitle">
  <form id="netForm">
   <h2 id="netTitle"></h2>
+  <div id="netConflict" hidden>
+   <div role="alert" id="netDiff"></div>
+   <button type="button" class="netAction" id="netRebase" hidden>Перенести только MTU</button>
+  </div>
   <div id="netFields"></div>
+  <div id="netPlan" hidden></div>
   <p id="netHelp"></p>
   <label>Пароль управления сетью<input id="netKey" type="password" autocomplete="off" required maxlength="128"></label>
   <small>/var/lib/dorado/network.password</small>
   <p id="netError" role="alert"></p>
-  <div class="actions"><button type="button" id="netCancel">Отмена</button><button class="primary" id="netApply" type="submit">Применить</button></div>
+  <div class="actions"><button type="button" id="netCancel">Отмена</button>
+   <button type="button" id="netCheck" class="primary" hidden>Проверить состояние сети</button>
+   <button class="primary" id="netApply" type="submit">Применить</button></div>
  </form>
 </dialog>
 </body>

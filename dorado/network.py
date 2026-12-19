@@ -1,5 +1,6 @@
 """Linux network inventory and narrowly scoped NetworkManager transactions."""
 import fcntl
+import hashlib
 from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 import json
 import os
@@ -133,6 +134,41 @@ def enabled():
     return os.environ.get("DORADO_NETWORK") == "1" and not container()
 
 
+def saved_profile(link):
+    """Check the saved profile too. The kernel may only show a subset of its addresses."""
+    fields = ("ipv4.method,ipv4.addresses,ipv4.gateway,ipv4.routes,ipv4.never-default,"
+              "ipv6.never-default,connection.autoconnect,802-3-ethernet.mtu")
+    try:
+        values = run("nmcli", "-g", fields, "connection", "show", "uuid", link["uuid"])
+    except OSError:
+        link["profile_issue"] = "unreadable"
+        return
+    # Do not expose the raw NetworkManager profile to the browser.
+    link["profile_version"] = hashlib.sha256(values.encode()).hexdigest()
+    lines = values.split("\n")
+    if not lines or lines[0] not in ("auto", "manual", "disabled"):
+        link["profile_issue"] = "unsupported"
+        return
+    saved = lines[1] if len(lines) > 1 else ""
+    visible = [a for a in link["addresses"] if ":" not in a]
+    if (saved and (lines[0] != "manual" or visible != [saved])) or (lines[0] == "manual" and not saved):
+        link["profile_issue"] = "addresses"
+
+
+def revisions(inventory):
+    """Optimistic concurrency for settings only. Link speed and carrier can fluctuate."""
+    fields = ("name", "uuid", "mac", "kind", "master", "parent", "bond", "vlan",
+              "mtu", "dynamic", "roles", "profile_version", "profile_issue")
+    result = {}
+    for link in inventory["links"]:
+        data = {key: link.get(key) for key in fields}
+        data["ipv4"] = [a for a in link["addresses"] if ":" not in a]
+        data["routes"] = sorted(json.dumps(r, sort_keys=True) for r in inventory["routes"]
+                                if r.get("dev") == link["name"])
+        result[link["name"]] = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    return result
+
+
 def inventory(config, directory):
     limited = managed = False
     profiles = {}
@@ -150,7 +186,12 @@ def inventory(config, directory):
             records, routes = minimal_inventory()
         except (OSError, ValueError):
             records, routes = [], []
-    return dict(links=links(records, profiles, config), limited=limited, container=container(),
+    devices = links(records, profiles, config)
+    if managed:
+        for link in devices:
+            if link["uuid"] and not link["master"] and link["kind"] in ("ether", "vlan", "bond"):
+                saved_profile(link)
+    return dict(links=devices, limited=limited, container=container(),
                 routes=[{k: row.get(k) for k in ("dst", "gateway", "dev", "metric", "protocol")}
                         for row in routes], listen=config["listen"], port=config["port"],
                 editable=managed and (directory / "profile.sock").is_socket(),
@@ -173,22 +214,75 @@ def ipv4(value):
     return ip
 
 
+class FieldError(ValueError):
+    """Only a fixed field name may cross the control socket."""
+    fields = {"address", "gateway", "route", "mtu", "vlan", "name", "second", "role"}
+
+    def __init__(self, field):
+        self.field = field
+        super().__init__(field)
+
+
+def validate_ipv4(spec, devices, source):
+    address, gateway, route = (spec[key] for key in ("address", "gateway", "route"))
+    if spec["role"] == "iscsi" and not address:
+        raise FieldError("address")
+    if gateway and (spec["role"] == "iscsi" or not address):
+        raise FieldError("gateway")
+    if not address:
+        if route:
+            raise FieldError("route")
+        return None
+    try:
+        iface = IPv4Interface(address)
+        reserved = ((iface.network.network_address, iface.network.broadcast_address)
+                    if iface.network.prefixlen < 31 else ())
+        if ("/" not in address or str(iface) != address or not iface.network.prefixlen
+                or iface.ip in reserved):
+            raise ValueError
+        ip = str(ipv4(iface.ip))
+        if any(ip in (a.split("/")[0] for a in d["addresses"]) for d in devices
+               if spec["kind"] != "edit" or d is not source):
+            raise ValueError
+    except ValueError:
+        raise FieldError("address") from None
+
+    def valid_hop(value):
+        hop = ipv4(value)
+        return hop in iface.network and hop not in reserved and hop != iface.ip
+
+    if gateway:
+        try:
+            if not valid_hop(gateway):
+                raise ValueError
+        except ValueError:
+            raise FieldError("gateway") from None
+    if route:
+        try:
+            dest, via = route.split()
+            dest = IPv4Network(dest)
+            if not dest.prefixlen or not valid_hop(via):
+                raise ValueError
+            return f"{dest} {via}"
+        except ValueError:
+            raise FieldError("route") from None
+    return None
+
+
 def plan(spec, devices, config):
     """Build argv only. No shell input, arbitrary nmcli keys, profile names or commands."""
-    extra = {"edit": set(), "vlan": {"vlan"}, "bond": {"second", "name"}}
-    base = {"device", "uuid", "role", "address", "gateway", "route", "mtu", "kind"}
+    extra = {"edit": set(), "mtu": set(), "vlan": {"vlan"}, "bond": {"second", "name"}}
+    base = {"device", "uuid", "mtu", "kind"}
     if not isinstance(spec, dict) or spec.get("kind") not in extra:
         raise ValueError
     kind = spec["kind"]
-    if set(spec) != base | extra[kind] or not all(isinstance(spec[k], str) for k in
-                                                  ("device", "address", "gateway", "route")):
+    if kind != "mtu":
+        base.update(("role", "address", "gateway", "route"))
+    if set(spec) != base | extra[kind]:
         raise ValueError
     mtu = spec["mtu"]
-    if type(mtu) is not int or not 1280 <= mtu <= 9216 or spec["role"] not in ("management", "iscsi"):
-        raise ValueError
-    data = spec["role"] == "iscsi"
-    if (data and (spec["gateway"] or not spec["address"])) or (spec["gateway"] and not spec["address"]):
-        raise ValueError
+    if type(mtu) is not int or not 1280 <= mtu <= 9216:
+        raise FieldError("mtu")
     protected = {config["listen"]}
     if config["mode"] == "lio":
         protected.update(config["iscsi"])
@@ -200,7 +294,9 @@ def plan(spec, devices, config):
         link = by_name[name]
         if link.get("master") or link["kind"] not in ("ether", "bond", "vlan"):
             raise ValueError
-        if kind != "vlan" and (protected.intersection(a.split("/")[0] for a in link["addresses"])
+        if kind != "vlan" and (link.get("profile_issue")
+                               or sum(":" not in a for a in link["addresses"]) > 1
+                               or protected.intersection(a.split("/")[0] for a in link["addresses"])
                                or any(d.get("parent") == name for d in devices)):
             raise ValueError
         return link
@@ -208,33 +304,26 @@ def plan(spec, devices, config):
     source = device(spec["device"])
     if spec["uuid"] != source["uuid"]:
         raise ValueError
+    if kind == "mtu":
+        if not source["uuid"]:
+            raise ValueError
+        key = str(uuid.UUID(source["uuid"]))
+        return [["modify", "uuid", key, "802-3-ethernet.mtu", str(mtu)],
+                ["up", "uuid", key, "ifname", source["name"]]]
+    if spec["role"] not in ("management", "iscsi"):
+        raise FieldError("role")
+    if not all(isinstance(spec[k], str) for k in ("address", "gateway", "route")):
+        raise ValueError
+    data = spec["role"] == "iscsi"
     address = spec["address"]
-    if address:
-        iface = IPv4Interface(address)
-        reserved = ((iface.network.network_address, iface.network.broadcast_address)
-                    if iface.network.prefixlen < 31 else ())
-        if ("/" not in address or str(iface) != address or iface.network.prefixlen == 0
-                or iface.ip in reserved):
-            raise ValueError
-        ip = str(ipv4(iface.ip))
-        if any(ip in (a.split("/")[0] for a in d["addresses"]) for d in devices
-               if kind != "edit" or d is not source):
-            raise ValueError
-        if spec["gateway"] and (ipv4(spec["gateway"]) not in iface.network
-                                or ipv4(spec["gateway"]) in reserved or spec["gateway"] == ip):
-            raise ValueError
+    route = validate_ipv4(spec, devices, source)
     opts = ["ipv4.method", "manual" if address else "auto", "ipv4.addresses", address,
             "ipv4.gateway", spec["gateway"], "ipv4.never-default", "yes" if data else "no",
             "802-3-ethernet.mtu", str(mtu), "connection.autoconnect", "yes"]
     if data:
         opts.extend(["ipv6.never-default", "yes"])
-    if spec["route"]:
-        dest, via = spec["route"].split()
-        dest = IPv4Network(dest)
-        if (not dest.prefixlen or not address or ipv4(via) not in iface.network
-                or ipv4(via) in reserved or via == ip):
-            raise ValueError
-        opts.extend(["+ipv4.routes", f"{dest} {via}"])
+    if route:
+        opts.extend(["+ipv4.routes", route])
     if kind == "edit" and source["uuid"]:
         key = str(uuid.UUID(source["uuid"]))
         return [["modify", "uuid", key, *opts], ["up", "uuid", key, "ifname", source["name"]]]
@@ -242,20 +331,21 @@ def plan(spec, devices, config):
     if kind == "vlan":
         vid = spec["vlan"]
         if type(vid) is not int or not 1 <= vid <= 4094 or source["kind"] == "vlan":
-            raise ValueError
+            raise FieldError("vlan")
         name = "vlan" + str(vid)
         attrs = ["dev", source["name"], "id", str(vid)]
     elif kind == "bond":
         second = device(spec["second"])
         name = spec["name"]
-        if (not isinstance(name, str) or not re.fullmatch(r"bond[0-9]{1,3}", name) or
-                second is source or source["kind"] != "ether" or second["kind"] != "ether"):
-            raise ValueError
+        if not isinstance(name, str) or not re.fullmatch(r"bond[0-9]{1,3}", name):
+            raise FieldError("name")
+        if second is source or source["kind"] != "ether" or second["kind"] != "ether":
+            raise FieldError("second")
         attrs = ["mode", "active-backup", "miimon", "100", "connection.autoconnect-slaves", "1"]
     elif source["kind"] != "ether":
         raise ValueError
     if kind != "edit" and name in by_name:
-        raise ValueError
+        raise FieldError("vlan" if kind == "vlan" else "name")
     key = str(uuid.uuid4())
     steps = [["add", "type", "ethernet" if kind == "edit" else kind, "ifname", name,
               "con-name", "dorado-" + name, "connection.uuid", key, *attrs, *opts]]
@@ -286,9 +376,18 @@ def apply(directory, spec, devices, config):
     try:
         for args in steps:
             run("nmcli", "--wait", "10", "connection", *args)
+        target = spec["device"]
+        members = []
+        if spec["kind"] == "vlan":
+            target, members = "vlan" + str(spec["vlan"]), [spec["device"]]
+        elif spec["kind"] == "bond":
+            target, members = spec["name"], [spec["device"], spec["second"]]
+        routing = {} if spec["kind"] == "mtu" else {
+            "role": spec["role"], "gateway": spec["gateway"], "route": " ".join(spec["route"].split())}
         save(directory / "network-pending.json",
-             dict(id=secrets.token_hex(16), checkpoint=checkpoint, device=spec["device"],
-                  until=start + TIMEOUT, boot=read(Path("/proc/sys/kernel/random/boot_id"))))
+             dict(id=secrets.token_hex(16), checkpoint=checkpoint, device=target,
+                  members=members, kind=spec["kind"], address=spec.get("address"), mtu=spec["mtu"],
+                  until=start + TIMEOUT, boot=read(Path("/proc/sys/kernel/random/boot_id")), **routing))
     except (ValueError, OSError):
         bus("CheckpointRollback", "o", checkpoint)
         raise
