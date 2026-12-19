@@ -70,6 +70,9 @@ def performance(root, array, ui, page):
     from test_performance import A, B, counters
     from dorado.target import wwpn
 
+    expect(page.locator("#title")).to_have_text("Обзор системы")
+    expect(page.locator("#workload")).to_contain_text("Симуляция")
+    expect(page.locator("#link-dashboard")).to_have_attribute("aria-current", "page")
     page.click("#link-performance", timeout=2400)
     expect(page.locator("#performance")).to_contain_text("Симуляция")
     expect(page.locator("#performance")).to_contain_text("IOPS")
@@ -103,6 +106,7 @@ def performance(root, array, ui, page):
             data["performance"] = sample.sample(data, root, i * 3)
             ui.sampler.sample()
     assert len(ui.sampler.report("array")["trend"]["points"]) == 120
+    dashboard(ui, page, A, B)
     page.click("#refresh")
     expect(page.locator("#perfPorts")).to_contain_text(A)
     expect(page.locator("#perfPorts")).to_contain_text("+2")
@@ -133,7 +137,80 @@ def performance(root, array, ui, page):
     array.execute("DELETE", "lun/" + lun["ID"])
     ui.sampler.sample()
     page.click("#refresh")
+    expect(page.locator("#perfInfo")).to_contain_text("недоступен")
+    expect(page.locator("#perfCharts svg")).to_have_count(0)
+    page.select_option("#perfScope", "array")
     expect(page.locator("#performance")).to_contain_text("Симуляция")
+
+
+def dashboard(ui, page, a, b):
+    from copy import deepcopy
+    page.click("#link-dashboard")
+    expect(page.locator("#workload")).to_contain_text("100")
+    expect(page.locator("#workload svg.plot")).to_have_count(1)
+    expect(page.locator("#issues")).to_contain_text("CRC +2")
+    expect(page.locator("#storagePorts")).to_contain_text(b)
+    expect(page.locator("#overview")).to_contain_text("fc <test>")
+    page.locator("#storagePorts .portlink[data-scope]").first.focus()
+    with page.expect_response("**/api/state?performance=array"):
+        page.evaluate("document.getElementById('refresh').click()")
+    expect(page.locator("#storagePorts .portlink[data-scope]").first).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#perfScope")).to_have_value("fc:" + a)
+    page.go_back()
+    expect(page.locator("#overview")).to_be_visible()
+    page.locator("#overview [data-page=pool]").press("Enter")
+    expect(page.get_by_role("dialog")).to_contain_text("Серийный номер")
+    page.keyboard.press("Escape")
+    expect(page.locator("#overview [data-page=pool]")).to_be_focused()
+
+    # Check an independent link failure, a missing interval and a measured zero.
+    interrupted = deepcopy(ui.sampler.report("array"))
+    interrupted["ports"][1]["status"] = "Linkdown"
+    interrupted["performance"]["array"].update(read_mib_s=None, write_mib_s=0, status="unavailable")
+    interrupted["trend"]["points"][60]["read_mib_s"] = None
+    page.route("**/api/state*", lambda route: route.fulfill(json=interrupted))
+    page.click("#refresh")
+    expect(page.locator("#issues")).to_contain_text("Нет сигнала")
+    expect(page.locator("#issues")).to_contain_text("CRC +2")
+    expect(page.locator("#workload .rates b").nth(0)).to_have_text("—")
+    expect(page.locator("#workload .rates b").nth(1)).to_have_text("0")
+    assert page.locator("#workload .trace.line0").get_attribute("d").count("M") == 2
+    page.unroute("**/api/state*")
+
+    # Simulate an empty LIO guest with a measurable pool disk, then lose the sampler.
+    current = deepcopy(ui.sampler.report("disk"))
+    current.update(ports=[], volumes=[], used=0, provisioned=0, events=[])
+    current["performance"]["array"] = dict(status="unmapped")
+    current["performance"]["disk"]["name"] = "sda"
+    current["pool"] = "Длинное-имя-пула-" * 6
+    page.route("**/api/state*", lambda route: route.fulfill(json=current))
+    page.click("#refresh")
+    expect(page.locator("#workload")).to_contain_text("sda")
+    expect(page.locator("#workload")).to_contain_text("Нет экспортированных LUN")
+    expect(page.locator("#workload")).to_contain_text("50")
+    expect(page.locator("#issues")).to_be_hidden()
+    for width in (320, 390, 768, 1024):
+        page.set_viewport_size(dict(width=width, height=850))
+        expect(page.locator("#clock")).to_be_visible()
+        assert page.evaluate("document.body.scrollWidth") == width, width
+    page.set_viewport_size(dict(width=1280, height=800))
+    page.evaluate("document.body.style.zoom = '200%'")
+    assert page.evaluate("document.documentElement.scrollWidth") == 1280
+    page.evaluate("document.body.style.zoom = ''")
+    page.click("#pause")
+    expect(page.locator("#clock")).to_contain_text("Пауза")
+    page.unroute("**/api/state*")
+    page.route("**/api/state*", lambda route: route.fulfill(status=503))
+    page.click("#pause")
+    expect(page.locator("#notice")).to_contain_text("последн")
+    expect(page.locator("#health")).not_to_contain_text("REST доступен")
+    expect(page.locator("#workload")).to_contain_text("sda")
+    page.unroute("**/api/state*")
+    page.click("#refresh")
+    expect(page.locator("#notice")).to_be_hidden()
+    expect(page.locator("#health")).to_contain_text("REST доступен")
+    page.click("#link-performance")
 
 
 def exercise(root, array, ui, page):
@@ -216,4 +293,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         with closing(playwright.chromium.launch()) as chromium:
             run(Path(folder), chromium)
-    print("FC performance, profiles, network tabs, admin auth, pending change, rollback, journal and mobile layout OK")
+    print("Overview, freshness, keyboard, FC performance, profiles, network, rollback, journal and mobile layout OK")

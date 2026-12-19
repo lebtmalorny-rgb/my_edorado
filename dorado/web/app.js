@@ -14,6 +14,7 @@ const paths = {
   refresh:'M20 4v6h-6M4 20v-6h6M4 9a8 8 0 0 1 15-1M20 15a8 8 0 0 1-15 1',
   pause:'M8 5v14M16 5v14',play:'M6 4l13 8-13 8z',
   logout:'M10 4H4v16h6M10 12h11M16 7l5 5-5 5',
+  warning:'M12 3 1.8 21h20.4L12 3zM12 9v5m0 3v.1',
   arrow:'M4 12h15m-6-6 6 6-6 6'
 };
 const pages={dashboard:'Обзор',performance:'Производительность',volumes:'Тома',snapshots:'Снимки',hosts:'Хосты',ports:'Порты',network:'Сеть',events:'Журнал событий',profiles:'Профиль массива'};
@@ -23,58 +24,161 @@ const fmt=x=>Number(x).toLocaleString('ru-RU',{maximumFractionDigits:2});
 const size=x=>x>0&&x<2**30?fmt(x/2**20)+' МиБ':fmt(x/2**30)+' ГиБ';
 const time=(t,full=false)=>new Date(t*1000).toLocaleTimeString('ru-RU',full?{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}:undefined);
 const tag=(x,kind='')=>`<span class="tag ${kind}">${esc(x)}</span>`;
-const more=k=>`<button class="more" data-page="${k}">Все ${icon('arrow')}</button>`;
+const more=(k,text='Все')=>`<button class="more" data-page="${k}" aria-label="${esc(text+' · '+(pages[k]||'Пул'))}">${text} ${icon('arrow')}</button>`;
 const heading=(label,extra='')=>`<div class="paneltitle"><h2>${label}</h2>${extra}</div>`;
 const empty=x=>`<div class="empty">${esc(x)}</div>`;
 const verbs={create:'Создан',delete:'Удалён',attach:'Подключён',detach:'Отключён',resize:'Расширен',rename:'Переименован',replace:'Обновлён',status:'Изменён',link:'Изменилось состояние',errors:'Ошибки FC',switch:'Изменён'};
 const nouns={lun:'том',snapshot:'снимок',host:'хост',mapping:'том',port:'порта',profile:'профиль'};
 const status={Online:'В сети',Disabled:'Отключён',Offline:'Нет связи',Enabled:'Включён',Simulated:'Симуляция',Unknown:'Нет данных',Missing:'Не найден',Linkdown:'Нет сигнала'};
-let state=null, paused=false, loading=false, rows=[], page='dashboard', seq=0;
+let state=null, paused=false, reading=null, rows=new Map(), page='dashboard', seq=0;
 $('nav').innerHTML=Object.entries(pages).map(([k,v])=>`<a href="#${k}" id="link-${k}">${icon(k)}${v}</a>`).join('');
 for(const k of ['refresh','pause','logout']) $(k).innerHTML=icon(k);
+const objectKey=r=>r.protocol?r.protocol+':'+r.address:r.kind?r.kind+':'+r.wwn:'host:'+r.id;
+const filters=new Map();
+const zone=t=>new Intl.DateTimeFormat('ru-RU',{timeZoneName:'shortOffset'})
+ .formatToParts(new Date(t*1000)).find(x=>x.type==='timeZoneName').value;
+function repaint(element,html){
+ if(element.innerHTML===html)return;
+ const active=document.activeElement;
+ const keep=element.contains(active)?active:null;
+ const scroll=Array.from(element.querySelectorAll('.table'),t=>t.scrollLeft);
+ element.innerHTML=html;
+ element.querySelectorAll('.table').forEach((t,i)=>{if(scroll[i])t.scrollLeft=scroll[i]});
+ if(!keep)return;
+ // Match by object identifier even if a new row was inserted ahead of the old one.
+ const match=Array.from(element.querySelectorAll('button')).find(b=>
+  Object.keys(keep.dataset).length&&Object.entries(keep.dataset).every(([k,v])=>b.dataset[k]===v));
+ (match||$('title')).focus({preventScroll:true});
+}
 function chart(s){
-  const series=s.series, end=series[series.length-1][0], max=s.total;
-  const points=series.map(([t,u])=>[Math.max(0,600-(end-t)*600/360),120-118*u/max]);
-  const line=points.map(p=>p.join(',')).join(' '), [x,y]=points[points.length-1];
-  return `<section>${heading('Занято в пуле','<span class="legend">'+size(s.used)+' из '+size(max)+'</span>')}
-   <div class="chart"><div class="graph">
-   <span>${size(max)}</span><span>${size(max/2)}</span><span>0</span>
-   <svg class="plot" preserveAspectRatio="none" viewBox="0 0 600 120" role="img" aria-label="Использование пула за шесть минут">
-   <defs><linearGradient id="fill" x2="0" y2="1"><stop stop-color="#00b2ac" stop-opacity=".22"/><stop offset="1" stop-color="#00b2ac" stop-opacity=".02"/></linearGradient></defs>
-   <path d="M0 0H600M0 60H600M0 120H600" stroke="#dfe8ec" stroke-dasharray="4 4"/>
-   <polygon points="${points[0][0]},120 ${line} 600,120" stroke="none" fill="url(#fill)"/>
-   <polyline points="${line}" stroke="#079e99" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
-   <circle cx="${x}" cy="${y}" r="4" fill="#079e99" stroke="white" stroke-width="2"/>
-   </svg></div><div class="axis"><span>−6 мин</span><span>−4 мин</span><span>−2 мин</span><span>Сейчас</span></div></div></section>`;
+ const max=s.total,end=s.at;
+ let prev=null, line='';
+ for(const [t,u] of s.series){
+  if(t<end-360||t>end||!Number.isFinite(u))continue;
+  const join=prev!==null&&t>prev&&t-prev<=15;
+  line+=(join?'L':'M')+(600-(end-t)*600/360).toFixed(2)+' '+(118-116*u/max).toFixed(2)+(join?'':'h.01');
+  prev=t;
+ }
+ return `${heading('Занято в пуле','<span class="legend">'+size(s.used)+' из '+size(max)+'</span>')}
+  <div class="chart"><div class="graph">
+  <span>${size(max)}</span><span>${size(max/2)}</span><span>0</span>
+  <svg class="plot" preserveAspectRatio="none" viewBox="0 0 600 120" role="img" aria-label="Использование пула за шесть минут">
+  <path d="M0 0H600M0 60H600M0 120H600" stroke="#dfe8ec" stroke-dasharray="4 4"/>
+  <path class="trace line0" d="${line}" vector-effect="non-scaling-stroke"/>
+  </svg></div><div class="axis"><span>${time(end-360)}</span><span>${time(end-180)}</span><span>${time(end)}</span></div></div>`;
 }
 function table(labels,body){
  return `<div class="table"><table><thead><tr>${labels.map(l=>'<th>'+l+'</th>').join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 function events(items,full){
- return items.map(e=>`<div class="event"><b class="dot ${esc(e.action)}"></b><div><strong>${esc(verbs[e.action])} ${esc(nouns[e.kind])}</strong><small>${esc(e.name)}${e.counters?perfUI.describe(e.counters):''}${e.host?' → '+esc(e.host):''}${e.status?' · '+esc(status[e.status]||e.status):''}${e.size?' · '+size(e.size):''}</small></div><time>${time(e.at,full)}</time></div>`).join('') || empty('Пока нет событий');
+ return items.map(e=>`<div class="event"><b class="dot ${esc(e.action)}"></b><div><strong>${e.action==='errors'?'Ошибки порта FC':esc(verbs[e.action])+' '+esc(nouns[e.kind])}</strong><small>${esc(e.name)}${e.counters?perfUI.describe(e.counters):''}${e.host?' → '+esc(e.host):''}${e.status?' · '+esc(status[e.status]||e.status):''}${e.size?' · '+size(e.size):''}</small></div><time>${time(e.at,full)}</time></div>`).join('') || empty('Пока нет событий');
 }
 function portTag(p){
  const cls=p.status==='Simulated'?'sim':(['Online','Enabled'].includes(p.status)?'':'bad');
  return tag(status[p.status]||p.status,cls);
 }
 function rowButton(r,title){
- return `<button data-item="${rows.indexOf(r)}"><span>${esc(title)}</span></button>`;
+ return `<button data-item="${esc(objectKey(r))}"><span>${esc(title)}</span></button>`;
 }
 function showRows(k,list,short=false){
  if(k==='events')return events(list,!short);
  if(!list.length)return empty('Здесь пока нет записей');
- if(k==='ports')return list.map(p=>`<div class="port"><i class="badge ${p.protocol==='FC'?'fc':''}">${icon('ports')}</i><div><strong>${p.protocol}${p.speed?' · '+esc(p.speed):''}</strong><button class="portlink" data-item="${rows.indexOf(p)}">${esc(p.address)}</button></div>${portTag(p)}</div>`).join('');
- if(k==='hosts')return table(['Хост','Инициаторы','LUN ID'],list.map(r=>`<tr data-item="${rows.indexOf(r)}"><td>${rowButton(r,r.name)}</td><td>${r.initiators.map(esc).join('<br>')||'—'}</td><td>${r.slots.join(', ')||'—'}</td></tr>`).join(''));
+ if(k==='ports')return list.map(p=>`<div class="port"><i class="badge ${p.protocol==='FC'?'fc':''}">${icon('ports')}</i><div><strong>${p.protocol}${p.speed?' · '+esc(p.speed):''}</strong><button class="portlink" data-item="${esc(objectKey(p))}">${esc(p.address)}</button></div>${portTag(p)}</div>`).join('');
+ if(k==='hosts')return table(['Хост','Инициаторы','LUN ID'],list.map(r=>`<tr data-item="${esc(objectKey(r))}"><td>${rowButton(r,r.name)}</td><td>${r.initiators.map(esc).join('<br>')||'—'}</td><td>${r.slots.join(', ')||'—'}</td></tr>`).join(''));
  const snap=k==='snapshots';
  let heads=['Имя','Размер','LUN ID','Состояние'];
  if(!short)heads.push(snap?'Источник':'Хосты','WWN');
  return table(heads,list.map(r=>{
   let st=!r.healthy?tag('Ошибка','bad'):snap?(r.status==='43'?tag('Активен'):tag('Снимок','neutral')):r.hosts.length?tag('Назначен'):tag('Свободен','neutral');
-  return `<tr data-item="${rows.indexOf(r)}"><td>${rowButton(r,r.name)}</td><td>${size(r.size)}</td><td>${r.slot}</td><td>${st}</td>${short?'':`<td>${esc(snap?r.parent:r.hosts.join(', ')||'—')}</td><td>${esc(r.wwn)}</td>`}</tr>`;
+  return `<tr data-item="${esc(objectKey(r))}"><td>${rowButton(r,r.name)}</td><td>${size(r.size)}</td><td>${r.slot}</td><td>${st}</td>${short?'':`<td>${esc(snap?r.parent:r.hosts.join(', ')||'—')}</td><td>${esc(r.wwn)}</td>`}</tr>`;
  }).join(''));
 }
 function card(k,label,value,desc){
- return `<button class="card" data-page="${k}"><div class="row">${label}${icon(k)}</div><strong>${value}</strong><div class="sub">${desc}</div></button>`;
+ return `<button class="card" data-page="${k}"><span class="chipIcon">${icon(k)}</span>
+   <span><span class="cardName">${label}</span><strong>${value}</strong><span class="sub">${esc(desc)}</span></span></button>`;
+}
+function capacity(s){
+ const used=s.used/s.total*100,volumes=s.provisioned/s.total*100;
+ const metric=(label,n,key)=>`<div><i class="${key}"></i>${label}<b>${size(n)}</b></div>`;
+ return `${heading('Ёмкость пула',more('pool','Сведения'))}
+  <div class="capacityBody">
+   <div class="ring">
+    <svg viewBox="0 0 120 120" aria-hidden="true">
+     <circle cx="60" cy="60" r="53" class="free"/>
+     <circle cx="60" cy="60" r="53" class="snap" pathLength="100" stroke-dasharray="${used} 100"/>
+     <circle cx="60" cy="60" r="53" class="allocated" pathLength="100" stroke-dasharray="${volumes} 100"/>
+    </svg><strong>${used>0&&used<.01?'&lt;0,01':fmt(used)}%</strong><small>занято</small>
+   </div>
+   <div class="breakdown">
+    <div>Всего<b>${size(s.total)}</b></div>
+    ${metric('Тома',s.provisioned,'allocated')}${metric('Снимки',s.used-s.provisioned,'snap')}${metric('Свободно',s.total-s.used,'free')}
+   </div>
+  </div>
+  <div class="footline">Свободно в файловой системе <b>${size(s.free_disk)}</b></div>`;
+}
+function issues(s){
+ const items=[];
+ function add(k,msg){items.push(`<button data-page="${k}">${esc(msg)} ${icon('arrow')}</button>`)}
+ if(!s.up)add('events','REST недоступен');
+ if(s.network?.pending)add('network',s.network.pending.device+' · сеть ждёт подтверждения до '+time(s.network.pending.until));
+ for(const link of s.network?.links||[]){
+  if(link.roles?.length&&!link.carrier)add('network',link.name+' · '+link.roles.join(', ')+' · нет сигнала');
+ }
+ const failed=s.volumes.filter(v=>!v.healthy);
+ for(const kind of ['lun','snapshot']){
+  const group=failed.filter(v=>v.kind===kind);
+  if(group.length)add(kind==='lun'?'volumes':'snapshots',(kind==='lun'?'Тома':'Снимки')+' с ошибками · '+group.length);
+ }
+ for(const p of s.ports){
+  if(p.enabled&&!['Online','Enabled','Simulated'].includes(p.status))
+   add('ports',p.protocol+' '+p.address+' · '+(status[p.status]||p.status));
+  if(p.protocol==='FC'){
+   const event=s.events.find(e=>e.action==='errors'&&e.name===p.address&&e.at<=s.at&&e.at>=s.at-360);
+   const note=event?perfUI.describe(event.counters)+' · '+time(event.at):perfUI.faultsFor(s,p);
+   if(note)items.push(`<button data-scope="fc:${esc(p.address)}">FC ${esc(p.address)}${note} ${icon('arrow')}</button>`);
+  }
+ }
+ if(!items.length)return '';
+ return `${icon('warning')}<strong>Требует внимания</strong><div>${items.join('')}</div>`;
+}
+function storagePorts(s){
+ const fc=s.ports.filter(p=>p.protocol==='FC');
+ const iscsi=s.ports.filter(p=>p.protocol==='iSCSI');
+ const summary=fc.length&&s.mode==='lio'?`<button class="more" data-scope="fc">Сравнить FC ${icon('arrow')}</button>`:'';
+ const port=p=>{
+  const key='fc:'+p.address,metrics=s.performance?.[key], isFC=p.protocol==='FC';
+  const target=isFC&&metrics?`data-scope="${esc(key)}"`:`data-item="${esc(objectKey(p))}"`;
+  const value=isFC&&metrics?`${perfUI.number(metrics.mib_s)} МиБ/с`:
+   isFC||s.mode==='sim'?'':p.sessions==null?'Сеансы неизвестны':'Сеансы · '+p.sessions.length;
+  return `<div class="port"><i class="badge ${isFC?'fc':''}">${icon('ports')}</i>
+    <div><strong>${esc(p.protocol)}${p.speed?' · '+esc(p.speed):''}</strong>
+     <button class="portlink" ${target}>${esc(p.address)}</button></div>
+    <span class="portValue">${value}</span>${portTag(p)}</div>`;
+ };
+ // Reserve space for each protocol even when the other has many targets.
+ const groups=[fc,iscsi].map(list=>list.slice(0,2).map(port).join('')).join('');
+ const extra=s.ports.length-Math.min(fc.length,2)-Math.min(iscsi.length,2);
+ const notes=[!fc.length?'Нет портов FC':'',!iscsi.length?'Нет порталов iSCSI':'',extra?'Ещё '+extra:''].filter(Boolean);
+ return `${heading('Порты хранения',`<div>${summary}${more('ports')}</div>`)}
+  ${groups}${notes.length?`<div class="footline">${notes.join(' · ')}</div>`:''}`;
+}
+function overview(s,volumes,snapshots,mapped){
+ const links=s.network?.links||[];
+ const alerts=issues(s);
+ $('issues').hidden=!alerts;
+ repaint($('issues'),alerts);
+ repaint($('inventory'),[
+  card('volumes','Тома',volumes.length,`${mapped} назначено хостам`),
+  card('snapshots','Снимки',snapshots.length,size(s.used-s.provisioned)+' в пуле'),
+  card('hosts','Хосты',s.hosts.length,'Назначения LUN · '+s.mappings),
+  card('network','Сеть',s.network?`${links.filter(l=>l.carrier).length} / ${links.length}`:'—','Интерфейсы с сигналом')
+ ].join(''));
+ repaint($('capacity'),capacity(s));
+ repaint($('workload'),perfUI.summary(s));
+ repaint($('storagePorts'),storagePorts(s));
+ repaint($('recentEvents'),heading('Последние события',more('events'))+events(s.events.slice(0,5),false));
+ repaint($('recentVolumes'),heading('Тома',more('volumes'))+showRows('volumes',volumes.slice(-6).reverse(),true));
+ repaint($('spaceHistory'),chart(s));
 }
 const checks=[
  ['OpenStack upstream','2025.1 · Epoxy','2.0.9'],
@@ -87,9 +191,9 @@ const checks=[
 ];
 function profileBar(s){
  const p=s.profiles[s.profile];
- return `<button class="profileBar" data-page="profiles">${icon('profiles')}<strong>${esc(p.model)}</strong>
+ return `<button class="profileBar" title="Профиль и драйверы" data-page="profiles">${icon('profiles')}<strong>${esc(p.model)}</strong>
   <span>${esc(p.version)} · ${esc(p.reference)} · ${esc(p.copy)}</span>
-  <b>Профиль и драйверы ${icon('arrow')}</b></button>`;
+  ${icon('arrow')}</button>`;
 }
 let lastChoices='';
 function renderProfiles(s){
@@ -108,20 +212,43 @@ function renderProfiles(s){
  if(!$('matrix').hasChildNodes())$('matrix').innerHTML=table(['Источник','Ветка или сборка','Версия драйвера','V3 · LUNCopy','V6 · ClonePair'],
   checks.map(row=>'<tr>'+row.map(x=>'<td>'+esc(x)+'</td>').join('')+'<td>'+tag('FC и iSCSI')+'</td><td>'+tag('FC и iSCSI')+'</td></tr>').join(''));
 }
+let failure='',observed=0;
+function freshness(){
+ const s=state;
+ const stale=failure||(!paused&&s&&!s.preview&&performance.now()-observed>15000?'Нет нового замера более 15 с.':'');
+ const message=stale+(stale&&s?' Показаны последние данные. Обновите для проверки.':'');
+ if($('notice').textContent!==message)$('notice').textContent=message;
+ $('notice').hidden=!stale;
+ $('app').classList.toggle('stale',Boolean(stale));
+ $('pause').disabled=!s;
+ if(!s)return;
+ $('health').innerHTML=stale?tag('REST не проверен','neutral'):s.up?tag('REST доступен'):tag('REST недоступен','bad');
+ const prefix=stale?'Устарело':paused?'Пауза':s.preview?'Снимок':'Замер';
+ $('clock').textContent=prefix+' · '+time(s.at,Boolean(stale||paused))+' '+zone(s.at);
+ $('clock').classList.toggle('frozen',Boolean(paused||stale));
+}
 function render(){
  if(!state)return;
  const s=state;
- $('title').textContent=pages[page];
- for(const k of Object.keys(pages))$('link-'+k).classList.toggle('current',k===page);
- $('pool').innerHTML=icon('pool')+esc(s.pool);
- $('health').innerHTML=s.up?tag('REST доступен'):tag('REST недоступен','bad');
- $('device').textContent=s.device;
- $('mode').innerHTML=(s.mode==='sim'?tag('Симуляция','sim'):tag('Linux LIO'))+' · '+(paused?'Пауза':'3 с');
- $('clock').textContent=(paused?'Пауза · ':'Обновлено ')+time(s.at);
+ $('title').textContent=page==='dashboard'?'Обзор системы':pages[page];
+ document.title=pages[page]+' · '+s.pool+' · Dorado Lab';
+ for(const k of Object.keys(pages)){
+  const link=$('link-'+k);
+  link.classList.toggle('current',k===page);
+  if(k===page)link.setAttribute('aria-current','page');
+  else link.removeAttribute('aria-current');
+ }
+ $('pool').innerHTML=icon('pool')+`<span>${esc(s.pool)}<small>${s.mode==='sim'?'Симуляция':'Linux LIO'} · ${esc(s.device)}</small></span>`;
+ $('mode').textContent=s.preview?'Снимок':paused?'Обновление приостановлено':'Опрос каждые 3 с';
+ $('device').textContent='Dorado Lab · '+s.profile.toUpperCase();
+ $('profileLink').hidden=page!=='dashboard';
+ if(page==='dashboard')repaint($('profileLink'),profileBar(s));
+ freshness();
+ if($('details').open)return;
  const volumes=s.volumes.filter(v=>v.kind==='lun'),snapshots=s.volumes.filter(v=>v.kind==='snapshot');
  const mapped=volumes.filter(v=>v.hosts.length).length;
  const lists={volumes,snapshots,ports:s.ports,hosts:s.hosts,events:s.events};
- rows=[...s.volumes,...s.hosts,...s.ports];
+ rows=new Map([...s.volumes,...s.hosts,...s.ports].map(r=>[objectKey(r),r]));
  $('overview').hidden=page!=='dashboard';
  $('profiles').hidden=page!=='profiles';
  $('network').hidden=page!=='network';
@@ -131,20 +258,12 @@ function render(){
  if(page==='performance'){perfUI.render(s);return}
  if(page==='network'){netUI.render(s);return}
  if(page==='profiles'){renderProfiles(s);return}
- if(page==='dashboard'){
-  const cards=[card('pool','Свободно в пуле',size(s.total-s.used),fmt(s.used/s.total*100)+'% занято'),
-   card('volumes','Тома',volumes.length+' <span>· '+size(s.provisioned)+'</span>',mapped+' назначено хостам'),
-   card('snapshots','Снимки',snapshots.length+' <span>· '+size(s.used-s.provisioned)+'</span>','Учтены в пуле'),
-   card('hosts','Хосты',s.hosts.length,'Назначений LUN · '+s.mappings)];
-  $('overview').innerHTML=profileBar(s)+`<div class="cards">${cards.join('')}</div>${perfUI.summary(s)}<div class="board">
-   <div class="column">${chart(s)}<section>${heading('Тома',more('volumes'))}${showRows('volumes',volumes.slice(-6).reverse(),true)}</section></div>
-   <div class="column"><section>${heading('Порты',more('ports'))}${showRows('ports',s.ports.slice(0,4),true)}</section>
-   <section>${heading('Последние события',more('events'))}${events(s.events.slice(0,5),false)}</section></div></div>`;
- }else{
+ if(page==='dashboard')overview(s,volumes,snapshots,mapped);
+ else{
   const q=$('filter').value.toLowerCase().trim();
   const filtered=lists[page].filter(r=>(JSON.stringify(r)+' '+(verbs[r.action]||'')+' '+(nouns[r.kind]||'')).toLowerCase().includes(q));
   $('matches').textContent=filtered.length+' из '+lists[page].length;
-  $('results').innerHTML=filtered.length?showRows(page,filtered):empty(q?'Совпадений нет':'Здесь пока нет записей');
+  repaint($('results'),filtered.length?showRows(page,filtered):empty(q?'Совпадений нет':'Здесь пока нет записей'));
  }
 }
 function details(r){
@@ -162,44 +281,80 @@ function details(r){
  }else{
   title=r.name;entries=[['Инициаторы',r.initiators.join(', ')],['LUN ID',r.slots.join(', ')]];
  }
- $('detailBody').innerHTML='<h2>'+esc(title)+'</h2>'+dl(entries)+extra;
+ const key=r?.kind?'lun:'+r.wwn:r?.protocol==='FC'?'fc:'+r.address:null;
+ const link=key&&state.performance?.[key]?`<a href="#performance/${esc(key)}">Производительность ${icon('arrow')}</a>`:'';
+ $('detailBody').innerHTML=`<h2 id="detailTitle">${esc(title)}</h2><small>Снимок · ${time(state.at,true)} ${zone(state.at)}</small>${dl(entries)}${extra}${link}`;
+
  $('details').showModal();
 }
 function dl(data){return '<dl>'+data.filter(([,v])=>v!=null).map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('')+'</dl>'}
-function route(){
- $('netDialog').close();
- $('switch').close();
- const hash=location.hash.slice(1);
+function route(event){
+ $('netDialog').close();$('switch').close();$('details').close();
+ filters.set(page,$('filter').value);
+ const [hash,scope]=location.hash.slice(1).split('/');
  page=Object.hasOwn(pages,hash)?hash:'dashboard';
- $('filter').value='';render();
- if(page==='performance'&&state&&!paused)update();
+ if(page==='performance')perfUI.select(scope);
+ $('filter').value=filters.get(page)||'';
+ render();
+ if(event&&state){
+  window.scrollTo(0,0);
+  $('title').focus({preventScroll:true});
+  if(!paused)update();
+ }
+}
+function pause(value){
+ paused=value;
+ $('pause').innerHTML=icon(paused?'play':'pause');
+ $('pause').title=paused?'Продолжить обновление':'Приостановить обновление';
+ if(paused)reading=null;
 }
 function showAuth(){
- netUI.clear();perfUI.clear();
+ netUI.clear();perfUI.clear();filters.clear();$('filter').value='';
  $('switch').close();$('profileMessage').hidden=true;
- seq++;state=null;rows=[];$('app').hidden=true;$('auth').hidden=false;$('password').focus();
- $('details').close();$('overview').replaceChildren();$('results').replaceChildren();$('detailBody').replaceChildren();
+ seq++;state=null;rows.clear();reading=null;failure='';pause(false);
+ $('app').hidden=true;$('auth').hidden=false;$('password').focus();
+ document.title='Dorado Lab · Мониторинг';
+ $('details').close();
+ for(const id of ['issues','inventory','capacity','workload','storagePorts','recentVolumes','recentEvents','spaceHistory','profileLink',
+  'results','detailBody','pool','mode','device','health','clock','choices','notice'])$(id).replaceChildren();
+ lastChoices='';
+ for(const id of ['list','overview','performance','network','profiles'])$(id).hidden=true;
 }
 async function update(){
- if(loading)return;
- loading=true;
- const current=seq, query=perfUI.query();
+ const query=perfUI.query(state);
+ if(reading?.query===query)return;
+ const request=reading={query};
  try{
   const resp=await fetch('/api/state'+query,{cache:'no-store',signal:AbortSignal.timeout(7500)});
-  if(current!==seq)return;
+  if(reading!==request)return;
   if(resp.status===401){showAuth();return}
-  if(!resp.ok)throw Error();
-  const data=await resp.json();if(current!==seq)return;
-  state=data;$('auth').hidden=true;$('app').hidden=false;$('notice').hidden=true;
-  render();
+  if(!resp.ok){
+   failure=resp.status===503?'Нет свежего замера от наблюдателя.':resp.status===403?'Нет доступа к данным.':'Ошибка чтения данных.';
+   return;
+  }
+  const data=await resp.json();if(reading!==request)return;
+  if(state?.at!==data.at){
+   // The guest and browser clocks can differ. Use the server clock for sample age.
+   const server=Date.parse(resp.headers.get('Date'));
+   observed=performance.now()-(Number.isFinite(server)?Math.max(0,server-data.at*1000):0);
+  }
+  if(!state||state.device!==data.device){
+   filters.clear();$('filter').value='';
+   if(page==='performance')perfUI.select(location.hash.split('/')[1]);
+  }
+  state=data;failure='';
  }catch{
-  if(current!==seq)return;
-  $('app').hidden=false;$('auth').hidden=true;
-  $('notice').textContent=state?'Связь с сервером прервана. Показаны последние полученные данные.':'Нет свежих данных массива. Повторяем подключение…';
-  $('notice').hidden=false;
+  if(reading===request)failure='Связь с наблюдателем прервана.';
  }finally{
-  loading=false;
-  if(current===seq&&state&&!paused&&page==='performance'&&query!==perfUI.query())update();
+  if(reading===request){
+   reading=null;
+   $('auth').hidden=true;$('app').hidden=false;
+   if(failure)freshness();
+   else{
+    render();
+    if(!paused&&query!==perfUI.query(state))update();
+   }
+  }
  }
 }
 const post=(action,body='')=>fetch('/api/'+action,{method:'POST',headers:{'X-Dorado':'monitor'},body});
@@ -213,7 +368,8 @@ $('login').onsubmit=async e=>{
  }catch{$('error').textContent='Нет связи с сервером'}
 };
 $('logout').onclick=async()=>{showAuth();await post('logout')};
-$('pause').onclick=()=>{paused=!paused;$('pause').innerHTML=icon(paused?'play':'pause');$('pause').title=paused?'Продолжить обновление':'Приостановить обновление';render();if(!paused)update()};
+$('pause').onclick=()=>{pause(!paused);render();if(!paused)update()};
+$('details').onclose=render;
 $('refresh').onclick=update;
 let pending;
 $('choices').onclick=e=>{
@@ -254,13 +410,18 @@ $('switchForm').onsubmit=async e=>{
 };
 $('filter').oninput=render;
 $('app').onclick=e=>{
- const button=e.target.closest('[data-page],[data-item]');
- if(!button)return;
- if(button.dataset.item!==undefined)details(rows[Number(button.dataset.item)]);
- else if(button.dataset.page==='pool')details();
+ const button=e.target.closest('[data-page],[data-item],#overview [data-scope]');
+ if(!button||!state)return;
+ if(button.dataset.item!==undefined){
+  const item=rows.get(button.dataset.item);
+  if(item)details(item);
+ }else if(button.dataset.page==='pool')details();
+ else if(button.dataset.scope)location.hash='performance/'+button.dataset.scope;
  else location.hash=button.dataset.page;
 };
 netUI.init();perfUI.init();
 window.addEventListener('hashchange',route);
 route();update();
-setInterval(()=>{if(!paused&&$('auth').hidden&&!document.hidden)update()},3000);
+const poll=()=>{if(!paused&&$('auth').hidden&&!document.hidden){freshness();update()}};
+document.addEventListener('visibilitychange',poll);
+setInterval(poll,3000);

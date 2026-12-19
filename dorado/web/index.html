@@ -32,13 +32,15 @@
   <header><span id="pool"></span><span id="health"></span>
    <div class="spacer"></div>
    <span id="clock"></span>
-   <button id="pause" title="Приостановить обновление"></button>
-   <button id="refresh" title="Обновить сейчас"></button>
-   <button id="logout" title="Выйти"></button>
+   <div class="commands">
+    <button id="pause" title="Приостановить обновление"></button>
+    <button id="refresh" title="Обновить сейчас"></button>
+    <button id="logout" title="Выйти"></button>
+   </div>
   </header>
+  <div id="notice" role="alert" hidden></div>
   <div class="body">
-   <div id="notice" role="alert" hidden></div>
-   <div class="title"><h1 id="title"></h1><span id="view" class="view">Наблюдатель</span></div>
+   <div class="title"><h1 id="title" tabindex="-1"></h1><span id="profileLink"></span><span id="view" class="view">Наблюдатель</span></div>
    <div id="profiles" hidden>
     <div id="profileMessage" role="status" hidden></div>
     <div id="choices"></div>
@@ -48,12 +50,29 @@
      <p>Каждый профиль проверен по FC и iSCSI на двух путях. Для KeyStack модуль Huawei запускался в окружении Cinder Epoxy. Это результаты стендовых тестов эмулятора. Они не определяют подключённый драйвер и не подтверждают совместимость с физической СХД.</p>
     </section>
    </div>
-   <div id="overview"></div>
+   <div id="overview" hidden>
+    <div id="issues" role="status" hidden></div>
+    <div id="inventory" class="cards"></div>
+    <div class="summaryGrid">
+     <section id="capacity"></section>
+     <section id="workload"></section>
+    </div>
+    <div class="board">
+     <div class="column">
+      <section id="storagePorts"></section>
+      <section id="recentVolumes"></section>
+     </div>
+     <div class="column">
+      <section id="recentEvents"></section>
+      <section id="spaceHistory"></section>
+     </div>
+    </div>
+   </div>
    <div id="performance" hidden>
     <div class="perfTools">
      <label for="perfScope">Объект</label>
      <select id="perfScope"></select>
-     <small>Последние 6 минут</small>
+     <small id="perfWindow"></small>
     </div>
     <p id="perfInfo" class="explain"></p>
     <div id="perfCharts" class="pair"></div>
@@ -72,7 +91,7 @@
   </div>
  </main>
 </div>
-<dialog id="details"><form method="dialog"><button aria-label="Закрыть">×</button></form><div id="detailBody"></div></dialog>
+<dialog id="details" aria-labelledby="detailTitle"><form method="dialog"><button aria-label="Закрыть">×</button></form><div id="detailBody"></div></dialog>
 <dialog id="switch" aria-labelledby="switchTitle">
  <form id="switchForm">
   <h2 id="switchTitle"></h2>

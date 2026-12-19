@@ -1,7 +1,7 @@
 'use strict';
 const perfUI=(()=>{
  const reasons={
-  sim:'Симуляция. Для измерения I/O нужен Linux LIO.',
+  sim:'Симуляция. Для измерения скорости и IOPS нужен Linux LIO.',
   unmapped:'Нет экспортированных LUN.',
   warming:'Сбор данных. Скорость появится после второго замера.',
   unavailable:'Счётчики недоступны или получены не для всех LUN.',
@@ -10,22 +10,41 @@ const perfUI=(()=>{
  const faults={invalid_crc_count:'CRC',link_failure_count:'Отказы линии',loss_of_signal_count:'Потери сигнала',
   loss_of_sync_count:'Потери синхронизации',invalid_tx_word_count:'Ошибки слов',error_frames:'Ошибочные кадры',dumped_frames:'Отброшенные кадры'};
  const describe=counts=>Object.entries(counts).map(([k,v])=>' · '+esc(faults[k]||k)+' +'+fmt(v)).join('');
- const number=x=>Number.isFinite(x)?fmt(x):'—';
+ const number=x=>!Number.isFinite(x)?'—':x>0&&x<.01?'&lt;0,01':fmt(x);
  const triplet=(total,read,write)=>[[total,'Всего'],[read,'Чтение'],[write,'Запись']];
  let scope='array',options='';
- function query(){return page==='performance'?'?performance='+scope:''}
- function summary(s){
-  const a=s.performance?.array;
-  if(!a)return '';
-  const text=reasons[a.status]||`${number(a.mib_s)} МиБ/с · ${number(a.scsi_ops_s)} команд/с`;
-  return `<button class="perfSummary" data-page="performance">${icon('performance')}<strong>Производительность</strong>
-   <span>${text}</span>${icon('arrow')}</button>`;
+ const mainScope=s=>s?.performance?.array.status==='unmapped'?'disk':'array';
+ function query(s){
+  if(page==='dashboard')return '?performance='+mainScope(s);
+  return page==='performance'?'?performance='+scope:'';
  }
- function plot(title,unit,fields,row,points,end){
+ function faultsFor(s,p){
+  const errors=s.performance?.['fc:'+p.address]?.errors||{};
+  return describe(Object.fromEntries(Object.entries(errors).filter(([,e])=>e.delta>0).map(([k,e])=>[k,e.delta])));
+ }
+ function summary(s){
+  const key=mainScope(s),disk=key==='disk',row=s.performance?.[key];
+  if(!row)return heading('Нагрузка')+empty('Обновите службу мониторинга.');
+  const source=disk?'Диск пула · '+esc(row.name||'Linux'):'Нагрузка массива';
+  const detail=`<button class="more" data-scope="${key}">Графики ${icon('arrow')}</button>`;
+  const head=heading(source,detail);
+  const points=s.trend?.scope===key?s.trend.points:[];
+  if(row.status==='sim')return head+empty(reasons.sim);
+  const metric=(label,k,i)=>`<div><span class="legend line${i}"><span>${label} <span class="unit">МиБ/с</span></span></span><b>${number(row[k])}</b></div>`;
+  const fields=[['read_mib_s','Чтение'],['write_mib_s','Запись']];
+  const graph=disk&&row.status==='unavailable'?empty('Статистика диска недоступна.'):
+   plot('Чтение и запись','МиБ/с',fields,row,points,s.at,true);
+  const info=disk?'Нет экспортированных LUN. Учтены все процессы на диске.':'LIO · все экспортированные LUN';
+  return head+`<div class="rates">${metric('Чтение,','read_mib_s',0)}${metric('Запись,','write_mib_s',1)}
+   <div><small>${disk?'IOPS':'Команд <span class="unit">SCSI/с</span>'}</small><b>${number(row[disk?'iops':'scsi_ops_s'])}</b></div></div>
+   <div class="chart">${graph}</div><div class="footline">${info}<span>6 мин</span></div>`;
+ }
+ function plot(title,unit,fields,row,points,end,compact=false){
   const samples=points.filter(p=>p.at>=end-360&&p.at<=end);
   const x=t=>600-(end-t)*600/360;
   const max=Math.max(.01,...samples.flatMap(p=>fields.map(([k])=>p[k]||0)));
-  const top=max<=.01?1:Number(max.toPrecision(3));
+  const precision=10**(2-Math.floor(Math.log10(max)));
+  const top=max<=.01?1:Math.ceil(max*precision)/precision;
   const legend=fields.map(([k,label],i)=>`<span class="legend line${i%6}">${label} <b>${number(row[k])}</b></span>`).join('');
   let lines='',targets='';
   fields.forEach(([key,label],i)=>{
@@ -47,8 +66,10 @@ const perfUI=(()=>{
    <svg class="plot" viewBox="0 0 600 120" preserveAspectRatio="none" role="img" aria-label="${title}, ${unit}">
     <path d="M0 0H600M0 60H600M0 120H600" stroke="#dfe8ec" stroke-dasharray="4 4"/>
     ${lines}${targets}
-   </svg></div><div class="axis"><span>−6 мин</span><span>−4 мин</span><span>−2 мин</span><span>${time(end)}</span></div>`:
-    empty((paused&&!points.length?'Для загрузки истории снимите паузу.':reasons[row.status])||'Нет измерений за этот период.');
+   </svg></div><div class="axis"><span>${time(end-360)}</span><span>${time(end-180)}</span><span>${time(end)}</span></div>`:
+    empty(reasons[row.status]||(!points.length?(paused?'Для загрузки истории снимите паузу.':'Ожидание истории…'):'Нет измерений за этот период.'));
+  if(compact)return graph;
+
   return `<section>${heading(title,`<small>${unit}</small>`)}<div class="perfLegend">${legend}</div><div class="chart">${graph}</div></section>`;
  }
  function increment(e){
@@ -68,7 +89,7 @@ const perfUI=(()=>{
   const heads=['WWPN target','Линия','SCSI, команд/с','Чтение, МиБ/с','Запись, МиБ/с','RX / TX, кадр/с','Δ CRC','Δ отказов'];
   const body=list.map(p=>{
    const key='fc:'+p.address, h=s.performance[key]||{}, r=lun?row.fc?.[p.address]:h;
-   return `<tr class="${key===scope?'perfSelected':''}"><td><button data-scope="${esc(key)}">${esc(p.address)}</button></td>
+   return `<tr class="${key===scope?'perfSelected':''}"><td><button data-scope="${esc(key)}" ${key===scope?'aria-current="true"':''}>${esc(p.address)}</button></td>
     <td>${portTag(p)} ${esc(p.speed||'')}</td><td>${number(r?.scsi_ops_s)}</td>
     <td>${number(r?.read_mib_s)}</td><td>${number(r?.write_mib_s)}</td><td>${number(h.rx_fps)} / ${number(h.tx_fps)}</td>
     <td>${increment(h.errors?.invalid_crc_count)}</td><td>${increment(h.errors?.link_failure_count)}</td></tr>`;
@@ -84,15 +105,23 @@ const perfUI=(()=>{
    for(const p of s.ports)if(p.protocol==='FC')choices.push(['fc:'+p.address,'FC · '+p.address]);
    for(const v of s.volumes)choices.push(['lun:'+v.wwn,`LUN ${v.slot} · ${v.name}`]);
   }
+  $('perfWindow').textContent=time(s.at-360)+' – '+time(s.at)+' '+zone(s.at)+' · 6 мин';
+  if(!s.performance[scope])choices.push([scope,'Недоступен · '+scope]);
   const markup=choices.map(([id,label])=>`<option value="${esc(id)}">${esc(label)}</option>`).join('');
   if(markup!==options){$('perfScope').innerHTML=markup;options=markup}
-  if(!s.performance[scope])scope='array';
   $('perfScope').value=scope;
+  if(!s.performance[scope]){
+   $('perfInfo').textContent='Объект недоступен. Проверьте подключение или выберите другой объект.';
+   $('perfCharts').replaceChildren();$('perfPorts').replaceChildren();
+   return;
+  }
   const row=s.performance[scope],disk=scope==='disk',fc=scope.startsWith('fc:');
   const points=s.trend?.scope===scope?s.trend.points:[];
   const note=disk?'Вся нагрузка устройства с файлами пула, включая другие процессы. Задержка учитывает очередь Linux.':
    'LIO учитывает все команды SCSI, включая служебные. Объём округляется вниз до целых МиБ. Чтение и запись указаны со стороны хоста.';
-  $('perfInfo').textContent=[reasons[row.status],s.mode==='sim'?'':note].filter(Boolean).join(' ');
+  const reason=disk&&row.status==='unavailable'?'Нет доступа к статистике устройства.':reasons[row.status];
+  $('perfInfo').textContent=[reason,s.mode==='sim'?'':note].filter(Boolean).join(' ');
+
   const chart=(title,unit,fields)=>plot(title,unit,fields,row,points,s.at);
   let charts=chart('Пропускная способность','МиБ/с',triplet('mib_s','read_mib_s','write_mib_s'));
   if(disk){
@@ -102,11 +131,11 @@ const perfUI=(()=>{
    charts+=chart('Очередь I/O','запросов',[['queue_depth','В среднем'],['in_flight','В работе']]);
    charts+=chart('Занятость устройства','%',[['util_pct','Занято']]);
   }else{
-   charts+=chart('IOPS · SCSI','команд/с',[['scsi_ops_s','Всего']]);
+   charts+=chart('Команды SCSI','команд/с',[['scsi_ops_s','Всего']]);
    if(scope==='fc'){
     const fields=Object.keys(row.ports).map(port=>[port,esc(port)]);
     for(const [key,title,unit] of [['mib_s','Трафик по WWPN','МиБ/с'],['scsi_ops_s','Команды по WWPN','команд/с']]){
-     const split=p=>Object.fromEntries(fields.map(([id])=>[id,p.ports[id]?.[key]]));
+     const split=p=>Object.fromEntries(fields.map(([id])=>[id,p.ports?.[id]?.[key]]));
      charts+=plot(title,unit,fields,split(row),points.map(p=>({at:p.at,...split(p)})),s.at);
     }
    }
@@ -114,24 +143,27 @@ const perfUI=(()=>{
     {...row,status:row.errors?'':'unavailable'},points,s.at)+errors(row);
   }
   $('perfCharts').innerHTML=charts;
-  const old=$('perfPorts').querySelector('.table')?.scrollLeft||0;
-  $('perfPorts').innerHTML=compare(s,row);
-  if(old)$('perfPorts').querySelector('.table')?.scrollTo(old,0);
+  repaint($('perfPorts'),compare(s,row));
  }
  function select(key){
-  scope=key;render(state);
+  scope=/^(array|disk|fc|fc:[0-9a-f]{16}|lun:[0-9a-f]{32})$/.test(key)?key:'array';
+ }
+ function change(key){
+  select(key);
+  history.replaceState(null,'','#performance/'+scope);
+  render(state);
   if(!paused)update();
  }
  function init(){
-  $('perfScope').onchange=e=>select(e.target.value);
+  $('perfScope').onchange=e=>change(e.target.value);
   $('perfPorts').onclick=e=>{
    const button=e.target.closest('[data-scope]');
-   if(button){select(button.dataset.scope);$('perfScope').focus()}
+   if(button){change(button.dataset.scope);$('perfScope').focus()}
   };
  }
  function clear(){
   scope='array';options='';
   for(const id of ['perfInfo','perfCharts','perfScope','perfPorts'])$(id).replaceChildren();
  }
- return {render,summary,init,query,clear,describe};
+ return {render,summary,init,query,clear,describe,number,faultsFor,select};
 })();
