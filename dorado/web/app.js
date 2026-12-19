@@ -17,14 +17,15 @@ const paths = {
   warning:'M12 3 1.8 21h20.4L12 3zM12 9v5m0 3v.1',
   arrow:'M4 12h15m-6-6 6 6-6 6'
 };
-const pages={dashboard:'Обзор',performance:'Производительность',volumes:'Тома',snapshots:'Снимки',hosts:'Хосты',ports:'Порты',network:'Сеть',events:'Журнал событий',profiles:'Профиль массива'};
+paths.pools=paths.pool;
+const pages={dashboard:'Обзор',performance:'Производительность',pools:'Пулы хранения',volumes:'Тома',snapshots:'Снимки',hosts:'Хосты',ports:'Порты',network:'Сеть',events:'Журнал событий',profiles:'Профиль массива'};
 const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
 const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=x=>Number(x).toLocaleString('ru-RU',{maximumFractionDigits:2});
 const size=x=>x>0&&x<2**30?fmt(x/2**20)+' МиБ':fmt(x/2**30)+' ГиБ';
 const time=(t,full=false)=>new Date(t*1000).toLocaleTimeString('ru-RU',full?{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}:undefined);
 const tag=(x,kind='')=>`<span class="tag ${kind}">${esc(x)}</span>`;
-const more=(k,text='Все')=>`<button class="more" data-page="${k}" aria-label="${esc(text+' · '+(pages[k]||'Пул'))}">${text} ${icon('arrow')}</button>`;
+const more=(k,text='Все')=>`<button class="more" data-page="${k}" aria-label="${esc(text+' · '+(pages[k.split('/')[0]]||'Пул'))}">${text} ${icon('arrow')}</button>`;
 const heading=(label,extra='')=>`<div class="paneltitle"><h2>${label}</h2>${extra}</div>`;
 const empty=x=>`<div class="empty">${esc(x)}</div>`;
 const verbs={create:'Создан',delete:'Удалён',attach:'Подключён',detach:'Отключён',resize:'Расширен',rename:'Переименован',replace:'Обновлён',status:'Изменён',link:'Изменилось состояние',errors:'Ошибки FC',switch:'Изменён'};
@@ -35,6 +36,58 @@ $('nav').innerHTML=Object.entries(pages).map(([k,v])=>`<a href="#${k}" id="link-
 for(const k of ['refresh','pause','logout']) $(k).innerHTML=icon(k);
 const objectKey=r=>r.protocol?r.protocol+':'+r.address:r.kind?r.kind+':'+r.wwn:'host:'+r.id;
 const filters=new Map();
+let poolId='';
+function selectedPool(s){return s?.pools?.find(p=>p.id===poolId)}
+function poolFilter(s){
+ const pools=s.pools||[];
+ const enabled=['dashboard','volumes','snapshots'].includes(page);
+ const absent=enabled&&poolId&&!selectedPool(s);
+ $('link-pools').hidden=!pools.length;
+ $('poolTools').hidden=!enabled||(!poolId&&pools.length<2);
+ $('poolMissing').hidden=!absent;
+ if(!$('poolTools').hidden){
+  const list=[['','Весь массив'],...pools.map(p=>[p.id,p.name+' · ID '+p.id])];
+  if(absent)list.push([poolId,'Недоступен · ID '+poolId]);
+  const options=list.map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');
+  if($('poolSelector').innerHTML!==options)$('poolSelector').innerHTML=options;
+  $('poolSelector').value=poolId;
+  $('poolContext').textContent=poolId&&page==='dashboard'?'Хосты, сеть, сеансы iSCSI, события и предупреждения показаны для всего массива.':'';
+ }
+ return !absent;
+}
+function poolRows(s,list){
+ const body=list.map(p=>{
+  const members=s.volumes.filter(v=>v.pool_id===p.id);
+  const stats=s.performance?.['pool:'+p.id],pct=p.used/p.total*100;
+  const counts=kind=>members.filter(v=>v.kind===kind).length;
+  const disk=s.performance?.['disk:'+p.id]?.name;
+  const diskLabel=disk?esc(disk):'Диск';
+  const shared=p.shared_with?.length?' · общая ФС':'';
+  return `<tr><td><button data-page="dashboard/${p.id}">${esc(p.name)}</button><small>ID ${p.id}</small></td>
+   <td>${size(p.total)}</td><td><div class="fill"><meter min="0" max="${p.total}" value="${p.used}" aria-label="Занято в ${esc(p.name)}"></meter>${fmt(pct)}%</div></td>
+   <td>${size(p.total-p.used)}</td><td>${counts('lun')} / ${counts('snapshot')}</td>
+   <td>${perfUI.number(stats?.mib_s)}</td><td>${perfUI.number(stats?.scsi_ops_s)}</td>
+   <td><button data-page="performance/pool:${p.id}" aria-label="Нагрузка ${esc(p.name)}">Графики ${icon('arrow')}</button>
+   ${s.mode==='lio'?`<button data-page="performance/disk:${p.id}" aria-label="Диск ${esc(p.name)}">${diskLabel}${shared}</button>`:''}</td></tr>`;
+ }).join('');
+ return `<div class="poolList">${table(['Пул','Ёмкость','Занято','Свободно','Тома / снимки','МиБ/с','Команд/с','Показатели'],body)}
+  <p class="netHint">Скорости учитывают экспортированные LUN. Прочерк означает отсутствие замера. Диск учитывает все процессы на устройстве.</p></div>`;
+}
+function scoped(s,pool){
+ if(!pool)return s;
+ const history=s.trend?.scope==='pool:'+pool.id?s.trend.points:[];
+ const series=history.filter(p=>Number.isFinite(p.used_bytes)).map(p=>[p.at,p.used_bytes]);
+ return {...s,...pool,pool:pool.name,series:series.length?series:[[s.at,pool.used]],
+  volumes:s.volumes.filter(v=>v.pool_id===pool.id)};
+}
+function scopedRoute(name){return poolId?name+'/'+poolId:name}
+$('poolSelector').onchange=e=>{
+ poolId=e.target.value;
+ history.replaceState(null,'','#'+scopedRoute(page));
+ render();
+ if(!paused)update();
+};
+
 const zone=t=>new Intl.DateTimeFormat('ru-RU',{timeZoneName:'shortOffset'})
  .formatToParts(new Date(t*1000)).find(x=>x.type==='timeZoneName').value;
 function repaint(element,html){
@@ -59,7 +112,7 @@ function chart(s){
   line+=(join?'L':'M')+(600-(end-t)*600/360).toFixed(2)+' '+(118-116*u/max).toFixed(2)+(join?'':'h.01');
   prev=t;
  }
- return `${heading('Занято в пуле','<span class="legend">'+size(s.used)+' из '+size(max)+'</span>')}
+ return `${heading(s.pool_stats?'Занято в пуле':'Занято во всех пулах','<span class="legend">'+size(s.used)+' из '+size(max)+'</span>')}
   <div class="chart"><div class="graph">
   <span>${size(max)}</span><span>${size(max/2)}</span><span>0</span>
   <svg class="plot" preserveAspectRatio="none" viewBox="0 0 600 120" role="img" aria-label="Использование пула за шесть минут">
@@ -83,24 +136,30 @@ function rowButton(r,title){
 function showRows(k,list,short=false){
  if(k==='events')return events(list,!short);
  if(!list.length)return empty('Здесь пока нет записей');
+ if(k==='pools')return poolRows(state,list);
  if(k==='ports')return list.map(p=>`<div class="port"><i class="badge ${p.protocol==='FC'?'fc':''}">${icon('ports')}</i><div><strong>${p.protocol}${p.speed?' · '+esc(p.speed):''}</strong><button class="portlink" data-item="${esc(objectKey(p))}">${esc(p.address)}</button></div>${portTag(p)}</div>`).join('');
  if(k==='hosts')return table(['Хост','Инициаторы','LUN ID'],list.map(r=>`<tr data-item="${esc(objectKey(r))}"><td>${rowButton(r,r.name)}</td><td>${r.initiators.map(esc).join('<br>')||'—'}</td><td>${r.slots.join(', ')||'—'}</td></tr>`).join(''));
  const snap=k==='snapshots';
  let heads=['Имя','Размер','LUN ID','Состояние'];
+ const showPool=state.pools?.length>1&&!poolId;
+ if(showPool)heads.push('Пул');
  if(!short)heads.push(snap?'Источник':'Хосты','WWN');
  return table(heads,list.map(r=>{
   let st=!r.healthy?tag('Ошибка','bad'):snap?(r.status==='43'?tag('Активен'):tag('Снимок','neutral')):r.hosts.length?tag('Назначен'):tag('Свободен','neutral');
-  return `<tr data-item="${esc(objectKey(r))}"><td>${rowButton(r,r.name)}</td><td>${size(r.size)}</td><td>${r.slot}</td><td>${st}</td>${short?'':`<td>${esc(snap?r.parent:r.hosts.join(', ')||'—')}</td><td>${esc(r.wwn)}</td>`}</tr>`;
+  return `<tr data-item="${esc(objectKey(r))}"><td>${rowButton(r,r.name)}</td><td>${size(r.size)}</td><td>${r.slot}</td><td>${st}</td>${showPool?`<td>${esc(r.pool_name)}</td>`:''}${short?'':`<td>${esc(snap?r.parent:r.hosts.join(', ')||'—')}</td><td>${esc(r.wwn)}</td>`}</tr>`;
  }).join(''));
 }
 function card(k,label,value,desc){
- return `<button class="card" data-page="${k}"><span class="chipIcon">${icon(k)}</span>
+ return `<button class="card" data-page="${k}"><span class="chipIcon">${icon(k.split('/')[0])}</span>
    <span><span class="cardName">${label}</span><strong>${value}</strong><span class="sub">${esc(desc)}</span></span></button>`;
 }
 function capacity(s){
  const used=s.used/s.total*100,volumes=s.provisioned/s.total*100;
  const metric=(label,n,key)=>`<div><i class="${key}"></i>${label}<b>${size(n)}</b></div>`;
- return `${heading('Ёмкость пула',more('pool','Сведения'))}
+ const all=s.pools?.length>1&&!poolId;
+ const disk=s.shared_with?.length?'Свободно в общей ФС':'Свободно в файловой системе';
+ const foot=all?`Пулы хранения <b>${s.pools.length}</b>`:`${disk} <b>${size(s.free_disk)}</b>`;
+ return `${heading(all?'Ёмкость всех пулов':'Ёмкость пула',all?more('pools','Все пулы'):more('pool','Сведения'))}
   <div class="capacityBody">
    <div class="ring">
     <svg viewBox="0 0 120 120" aria-hidden="true">
@@ -114,7 +173,7 @@ function capacity(s){
     ${metric('Тома',s.provisioned,'allocated')}${metric('Снимки',s.used-s.provisioned,'snap')}${metric('Свободно',s.total-s.used,'free')}
    </div>
   </div>
-  <div class="footline">Свободно в файловой системе <b>${size(s.free_disk)}</b></div>`;
+  <div class="footline">${foot}</div>`;
 }
 function issues(s){
  const items=[];
@@ -144,9 +203,9 @@ function issues(s){
 function storagePorts(s){
  const fc=s.ports.filter(p=>p.protocol==='FC');
  const iscsi=s.ports.filter(p=>p.protocol==='iSCSI');
- const summary=fc.length&&s.mode==='lio'?`<button class="more" data-scope="fc">Сравнить FC ${icon('arrow')}</button>`:'';
+ const summary=fc.length&&s.mode==='lio'?`<button class="more" data-scope="${poolId?'pool:'+poolId:'fc'}">Сравнить FC ${icon('arrow')}</button>`:'';
  const port=p=>{
-  const key='fc:'+p.address,metrics=s.performance?.[key], isFC=p.protocol==='FC';
+  const key='fc:'+p.address,metrics=poolId?s.performance?.['pool:'+poolId]?.fc?.[p.address]:s.performance?.[key], isFC=p.protocol==='FC';
   const target=isFC&&metrics?`data-scope="${esc(key)}"`:`data-item="${esc(objectKey(p))}"`;
   const value=isFC&&metrics?`${perfUI.number(metrics.mib_s)} МиБ/с`:
    isFC||s.mode==='sim'?'':p.sessions==null?'Сеансы неизвестны':'Сеансы · '+p.sessions.length;
@@ -163,21 +222,25 @@ function storagePorts(s){
   ${groups}${notes.length?`<div class="footline">${notes.join(' · ')}</div>`:''}`;
 }
 function overview(s,volumes,snapshots,mapped){
+ const multiple=s.pools?.length>1;
  const links=s.network?.links||[];
- const alerts=issues(s);
+ const alerts=issues(state);
  $('issues').hidden=!alerts;
  repaint($('issues'),alerts);
  repaint($('inventory'),[
-  card('volumes','Тома',volumes.length,`${mapped} назначено хостам`),
-  card('snapshots','Снимки',snapshots.length,size(s.used-s.provisioned)+' в пуле'),
+  card(scopedRoute('volumes'),'Тома',volumes.length,`${mapped} назначено хостам`),
+  card(scopedRoute('snapshots'),'Снимки',snapshots.length,size(s.used-s.provisioned)+(multiple&&!poolId?' во всех пулах':' в пуле')),
   card('hosts','Хосты',s.hosts.length,'Назначения LUN · '+s.mappings),
   card('network','Сеть',s.network?`${links.filter(l=>l.carrier).length} / ${links.length}`:'—','Интерфейсы с сигналом')
  ].join(''));
  repaint($('capacity'),capacity(s));
  repaint($('workload'),perfUI.summary(s));
+ $('poolTable').hidden=!multiple||Boolean(poolId);
+ if(!$('poolTable').hidden)repaint($('poolTable'),heading('Пулы хранения',more('pools'))+poolRows(s,s.pools));
  repaint($('storagePorts'),storagePorts(s));
+
  repaint($('recentEvents'),heading('Последние события',more('events'))+events(s.events.slice(0,5),false));
- repaint($('recentVolumes'),heading('Тома',more('volumes'))+showRows('volumes',volumes.slice(-6).reverse(),true));
+ repaint($('recentVolumes'),heading('Тома',more(scopedRoute('volumes')))+showRows('volumes',volumes.slice(-6).reverse(),true));
  repaint($('spaceHistory'),chart(s));
 }
 const checks=[
@@ -245,20 +308,22 @@ function render(){
  if(page==='dashboard')repaint($('profileLink'),profileBar(s));
  freshness();
  if($('details').open)return;
- const volumes=s.volumes.filter(v=>v.kind==='lun'),snapshots=s.volumes.filter(v=>v.kind==='snapshot');
+ const valid=poolFilter(s),view=scoped(s,selectedPool(s));
+ const volumes=view.volumes.filter(v=>v.kind==='lun'),snapshots=view.volumes.filter(v=>v.kind==='snapshot');
  const mapped=volumes.filter(v=>v.hosts.length).length;
- const lists={volumes,snapshots,ports:s.ports,hosts:s.hosts,events:s.events};
+ const lists={pools:s.pools||[],volumes,snapshots,ports:s.ports,hosts:s.hosts,events:s.events};
  rows=new Map([...s.volumes,...s.hosts,...s.ports].map(r=>[objectKey(r),r]));
- $('overview').hidden=page!=='dashboard';
+ $('overview').hidden=!valid||page!=='dashboard';
  $('profiles').hidden=page!=='profiles';
  $('network').hidden=page!=='network';
  $('performance').hidden=page!=='performance';
- $('list').hidden=['dashboard','profiles','network','performance'].includes(page);
+ $('list').hidden=!valid||['dashboard','profiles','network','performance'].includes(page);
  $('view').textContent=s.preview?'Снимок':page==='profiles'?'Эмуляция REST':'Наблюдатель';
+ if(!valid)return;
  if(page==='performance'){perfUI.render(s);return}
  if(page==='network'){netUI.render(s);return}
  if(page==='profiles'){renderProfiles(s);return}
- if(page==='dashboard')overview(s,volumes,snapshots,mapped);
+ if(page==='dashboard')overview(view,volumes,snapshots,mapped);
  else{
   const q=$('filter').value.toLowerCase().trim();
   const filtered=lists[page].filter(r=>(JSON.stringify(r)+' '+(verbs[r.action]||'')+' '+(nouns[r.kind]||'')).toLowerCase().includes(q));
@@ -269,11 +334,13 @@ function render(){
 function details(r){
  let entries=[],title='',extra='';
  if(!r){
-  title=state.pool;
-  entries=[['Серийный номер',state.device],['Тома без снимков',size(state.provisioned)],['Снимки',size(state.used-state.provisioned)],['Свободно в ФС',size(state.free_disk)],...Object.entries(state.pool_stats)];
+  const pool=selectedPool(state)||state.pools?.[0]||state;
+  title=pool.name||state.pool;
+  entries=[['Серийный номер',state.device],['ID пула',pool.id],['Тома без снимков',size(pool.provisioned)],['Снимки',size(pool.used-pool.provisioned)],['Свободно в ФС',size(pool.free_disk)],...Object.entries(pool.pool_stats)];
+
  }else if(r.kind){
   title=r.name;
-  entries=[['ID объекта',r.id],['WWN',r.wwn],['UUID из описания',r.uuid],['LUN ID',r.slot],['Размер',size(r.size)],['Тип',r.kind==='lun'?'Thin':'Снимок'],['Источник',r.parent],['Хосты',r.hosts.join(', ')||'—']];
+  entries=[['Пул',r.pool_name],['ID пула',r.pool_id],['ID объекта',r.id],['WWN',r.wwn],['UUID из описания',r.uuid],['LUN ID',r.slot],['Размер',size(r.size)],['Тип',r.kind==='lun'?'Thin':'Снимок'],['Источник',r.parent],['Хосты',r.hosts.join(', ')||'—']];
   for(const p of r.paths)extra+=`<h2>${p.protocol} · ${esc(p.host)}</h2>${dl(Object.entries(p).filter(([k])=>k!=='host'&&k!=='protocol'))}`;
  }else if(r.protocol){
   title=r.protocol+' · '+r.address;
@@ -293,6 +360,7 @@ function route(event){
  filters.set(page,$('filter').value);
  const [hash,scope]=location.hash.slice(1).split('/');
  page=Object.hasOwn(pages,hash)?hash:'dashboard';
+ poolId=['dashboard','volumes','snapshots'].includes(page)&&/^[0-9]{1,9}$/.test(scope)?scope:'';
  if(page==='performance')perfUI.select(scope);
  $('filter').value=filters.get(page)||'';
  render();
@@ -315,10 +383,10 @@ function showAuth(){
  $('app').hidden=true;$('auth').hidden=false;$('password').focus();
  document.title='Dorado Lab · Мониторинг';
  $('details').close();
- for(const id of ['issues','inventory','capacity','workload','storagePorts','recentVolumes','recentEvents','spaceHistory','profileLink',
+ for(const id of ['poolTable','poolSelector','issues','inventory','capacity','workload','storagePorts','recentVolumes','recentEvents','spaceHistory','profileLink',
   'results','detailBody','pool','mode','device','health','clock','choices','notice'])$(id).replaceChildren();
  lastChoices='';
- for(const id of ['list','overview','performance','network','profiles'])$(id).hidden=true;
+ for(const id of ['poolTools','poolMissing','list','overview','performance','network','profiles'])$(id).hidden=true;
 }
 async function update(){
  const query=perfUI.query(state);

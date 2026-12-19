@@ -1,0 +1,33 @@
+{
+  "initial_profile": "v6",
+  "mode": "sim",
+  "listen": "127.0.0.1",
+  "port": 8088,
+  "fc": {
+    "21000024ff010001": [
+      "10000090fa010001"
+    ],
+    "21000024ff010002": [
+      "10000090fa010002"
+    ]
+  },
+  "iscsi": [
+    "192.0.2.11",
+    "192.0.2.12"
+  ],
+  "iqns": [
+    "iqn.2026-01.local.lab:compute01"
+  ],
+  "pools": [
+    {
+      "id": "0",
+      "name": "DoradoPool",
+      "capacity_gib": 32
+    },
+    {
+      "id": "7",
+      "name": "Backup",
+      "capacity_gib": 16
+    }
+  ]
+}

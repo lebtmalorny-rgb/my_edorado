@@ -35,7 +35,7 @@ if ! systemctl is-active --quiet "$unit" && ss -Hltn 'sport = :80' | \
     exit 1
 fi
 # Keep the shared HTTPS web assets unchanged when only enabling the HTTP listener.
-for src in dorado/performance.py dorado/monitor.py; do
+for src in dorado/pools.py dorado/performance.py dorado/monitor.py; do
     staged=$(mktemp /opt/dorado-lab/dorado/.monitor-XXXXXXXX)
     trap 'rm -f -- "$staged"' EXIT
     install -m 0644 "$src" "$staged"

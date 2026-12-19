@@ -41,6 +41,12 @@
   <div id="notice" role="alert" hidden></div>
   <div class="body">
    <div class="title"><h1 id="title" tabindex="-1"></h1><span id="profileLink"></span><span id="view" class="view">Наблюдатель</span></div>
+   <div id="poolTools" hidden>
+    <label for="poolSelector">Пул хранения</label>
+    <select id="poolSelector"></select>
+    <small id="poolContext"></small>
+   </div>
+   <p id="poolMissing" role="alert" hidden>Пул недоступен. Выберите другой пул или весь массив.</p>
    <div id="profiles" hidden>
     <div id="profileMessage" role="status" hidden></div>
     <div id="choices"></div>
@@ -57,6 +63,7 @@
      <section id="capacity"></section>
      <section id="workload"></section>
     </div>
+    <section id="poolTable" hidden></section>
     <div class="board">
      <div class="column">
       <section id="storagePorts"></section>

@@ -12,6 +12,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .model import Array, INITIATOR_IQN
+from .pools import definitions
 from .profiles import DEFAULT, PRODUCT, PROFILES
 from .server import Server
 from .storage import save
@@ -33,6 +34,7 @@ EXAMPLE = {
 
 
 def validate(config):
+    definitions(config)
     if config.get("initial_profile", DEFAULT) not in PROFILES:
         raise ValueError("Unknown initial Dorado profile")
     if config["mode"] not in ("sim", "lio"):
@@ -114,7 +116,7 @@ def write_xml(config, directory, address, protocol, output, epoxy=False, chap=Fa
         ET.SubElement(storage, name).text = value
     lun = ET.SubElement(root, "LUN")
     ET.SubElement(lun, "LUNType").text = "Thin"
-    ET.SubElement(lun, "StoragePool").text = config["pool"]
+    ET.SubElement(lun, "StoragePool").text = ";".join(p["name"] for p in definitions(config).values())
     if protocol == "iSCSI":
         iscsi = ET.SubElement(root, "iSCSI")
         separator = ";" if epoxy else " "

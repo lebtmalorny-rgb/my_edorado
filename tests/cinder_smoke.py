@@ -24,15 +24,20 @@ from dorado.server import Server
 from dorado.storage import save
 from dorado.monitor import Console
 from test_monitor import UIClient
+from test_pools import multi
 
 
 def compare_pool(driver, array):
     state = array.observer.state()
-    stats = driver.get_volume_stats(refresh=True)["pools"][0]
-    for key, value in state["pool_stats"].items():
-        if key == "provisioned_capacity_gb" and not hasattr(driver, "local_cli"):
-            continue
-        assert stats[key] == value, (key, stats[key], value)
+    reported = driver.get_volume_stats(refresh=True)["pools"]
+    by_name = {p["pool_name"]: p for p in reported}
+    assert len(reported) == len(by_name) == len(state["pools"])
+    for pool in state["pools"]:
+        stats = by_name[pool["name"]]
+        for key, value in pool["pool_stats"].items():
+            if key == "provisioned_capacity_gb" and not hasattr(driver, "local_cli"):
+                continue
+            assert stats[key] == value, (pool["name"], key, stats[key], value)
     return state
 
 
@@ -49,6 +54,7 @@ def compare_paths(driver, array, vol, conn, protocol):
     if "volume_id" in params:
         assert params["volume_id"] == vol.id
     assert row["size"] == vol.size * 2**30
+    assert row["pool_name"] == vol.host.split("#")[1]
     paths = row["paths"]
     assert len(paths) == 2 and all(p["protocol"] == protocol for p in paths)
     if protocol == "FC":
@@ -63,9 +69,9 @@ def compare_paths(driver, array, vol, conn, protocol):
             zip(params["target_portals"], params["target_iqns"], params["target_luns"]))
 
 
-def volume():
+def volume(pool="DoradoPool"):
     return objects.Volume(
-        context=context.get_admin_context(), id=str(uuid.uuid4()), host="node@lab#DoradoPool",
+        context=context.get_admin_context(), id=str(uuid.uuid4()), host="node@lab#" + pool,
         size=1, _name_id=None, provider_location=None, volume_type_id=None, volume_type=None,
         metadata={}, admin_metadata={}, group_id=None, group=None, multiattach=False,
         replication_driver_data=None, volume_attachment=objects.VolumeAttachmentList(objects=[]))
@@ -83,6 +89,8 @@ def test_driver(root, driver_class, protocol, profile, chap=False):
     directory = root / profile / scenario
     initialize(directory)
     config = dict(EXAMPLE, port=0, initial_profile=profile, iscsi_chap_required=chap)
+    if os.environ.get("DORADO_TEST_MULTIPOOL") == "1":
+        config = multi(config)
     array = TraceArray(directory / "data", config)
     array.copies = []
     with Server(array, directory) as server, Console(("127.0.0.1", 0), directory) as monitor:
@@ -117,9 +125,9 @@ def test_driver(root, driver_class, protocol, profile, chap=False):
             assert state["product"] == system["PRODUCTNAME"] == "Dorado"
             # Older upstream drivers implicitly return None for pre-V6.
             assert bool((driver if legacy else driver.configuration).is_dorado_v6) == (profile == "v6")
-            pool = driver.get_volume_stats(refresh=True)["pools"][0]
-            assert pool["free_capacity_gb"] == config["capacity_gib"]
-            print(driver_class.__name__, driver.VERSION, "setup and pool OK", flush=True)
+            initial = compare_pool(driver, array)["pools"]
+            assert len(initial) == len(config.get("pools", [None]))
+            print(driver_class.__name__, driver.VERSION, [p["name"] for p in initial], "setup OK", flush=True)
             exercise(array, driver, protocol, config, credentials)
             assert array.copies == [PROFILES[profile]["copy"].lower()] * 2, array.copies
             assert not array.db["luncopy"] and not array.db["clonepair"]
@@ -151,7 +159,7 @@ def exercise(array, driver, protocol, config, credentials):
     snap.provider_location = driver.create_snapshot(snap)["provider_location"]
     state = compare_pool(driver, array)
     assert state["used"] == 2 * 2**30 and state["provisioned"] == 2**30
-    clone = volume()
+    clone = volume("Backup" if "pools" in config else "DoradoPool")
     clone.provider_location = driver.create_volume_from_snapshot(clone, snap)["provider_location"]
     clone_id = json.loads(clone.provider_location)["huawei_lun_id"]
     with array.storage.path(array.db["files"][clone_id]).open("rb") as f:
@@ -172,7 +180,8 @@ def exercise(array, driver, protocol, config, credentials):
     driver.delete_volume(direct)
     driver.extend_volume(clone, 2)
     clone.size = 2
-    assert driver.get_volume_stats(refresh=True)["pools"][0]["free_capacity_gb"] == config["capacity_gib"] - 3
+    pools = compare_pool(driver, array)["pools"]
+    assert [p["used"] // 2**30 for p in pools] == ([1, 2] if "pools" in config else [3])
     print("create, snapshot, both clone paths and contents, delete snapshot, extend OK", flush=True)
 
     connector = dict(host="compute01", multipath=True)
@@ -218,7 +227,7 @@ def exercise(array, driver, protocol, config, credentials):
     driver.delete_volume(clone)
     driver.delete_volume(src)
     assert not array.db["files"] and not array.db["mappingview"]
-    assert not list(array.storage.root.glob("*.img"))
+    assert not any(list(folder.glob("*.img")) for folder in array.storage.roots.values())
     print(protocol, "two paths, two LUNs, repeated attach, detach, cleanup OK", slots, flush=True)
 
 

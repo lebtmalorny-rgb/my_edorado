@@ -123,6 +123,11 @@ def performance(root, array, ui, page):
     expect(page.locator("#perfCharts")).to_contain_text(A)
     expect(page.locator("#perfCharts")).to_contain_text(B)
     expect(page.locator("#perfCharts svg.plot")).to_have_count(4)
+    page.select_option("#perfScope", "pool:0")
+    expect(page.locator("#perfPorts")).to_contain_text("выбранного пула")
+    expect(page.locator("#perfCharts")).to_contain_text(A)
+    expect(page.locator("#perfCharts svg.plot")).to_have_count(4)
+    expect(page.locator("#perfCharts svg.plot").last.locator("path.trace")).to_have_count(2)
     page.click("#link-events")
     expect(page.locator("#results")).to_contain_text("CRC +2")
     page.click("#link-performance")
@@ -277,9 +282,55 @@ def exercise(root, array, ui, page):
     assert not errors, errors
 
 
-def run(root, browser):
+def pool_browser(root, array, ui, page):
+    errors = []
+    page.on("pageerror", lambda error: errors.append(error.message))
+    for ident, name in [("0", "db-main"), ("7", "data-backup")]:
+        array.execute("POST", "lun", body=dict(NAME=name, PARENTID=ident, CAPACITY=2**21))
+    ui.sampler.sample()
+    page.goto(f"https://127.0.0.1:{ui.server_port}/")
+    page.fill("#password", (root / "monitor.password").read_text().strip())
+    page.click("#login button")
+    expect(page.locator("#poolTable tbody tr")).to_have_count(2)
+    expect(page.locator("#capacity")).to_contain_text("34 ГиБ")
+    page.click('#poolTable [data-page="dashboard/7"]')
+    expect(page.locator("#poolSelector")).to_have_value("7")
+    expect(page.locator("#capacity")).to_contain_text("50%")
+    expect(page.locator("#recentVolumes")).not_to_contain_text("db-main")
+    expect(page.locator('#inventory path[d=undefined]')).to_have_count(0)
+    expect(page.locator('#recentVolumes button.more')).to_have_attribute("aria-label", "Все · Тома")
+    page.click('#inventory [data-page="volumes/7"]')
+    expect(page.locator("#results tbody tr")).to_have_count(1)
+    expect(page.locator("#results")).to_contain_text("data-backup")
+    page.select_option("#poolSelector", "")
+    expect(page.locator("#results tbody tr")).to_have_count(2)
+    page.click("#link-pools")
+    page.fill("#filter", "Backup")
+    expect(page.locator("#results tbody tr")).to_have_count(1)
+    with page.expect_response("**/api/state?performance=pool:7") as response:
+        page.click('#results [data-page="performance/pool:7"]')
+    assert response.value.json()["trend"]["points"][-1]["used_bytes"] == 2**30
+    expect(page.locator("#perfScope")).to_have_value("pool:7")
+    page.reload()
+    expect(page.locator("#perfScope")).to_have_value("pool:7")
+    page.goto(f"https://127.0.0.1:{ui.server_port}/#dashboard/99")
+    expect(page.locator("#poolMissing")).to_be_visible()
+    expect(page.locator("#overview")).to_be_hidden()
+    page.select_option("#poolSelector", "")
+    expect(page.locator("#poolTable")).to_be_visible()
+    for width in (320, 390, 768, 1280):
+        page.set_viewport_size(dict(width=width, height=840))
+        assert page.evaluate("document.body.scrollWidth") == width
+    page.close()
+    assert not errors, errors
+
+
+def run(root, browser, multiple=False):
     initialize(root)
     config = dict(EXAMPLE, port=0)
+    if multiple:
+        from test_pools import multi
+        config = multi(config)
     array = Array(root / "data", config)
     with closing(array.storage.lock), Server(array, root) as rest, Console(("127.0.0.1", 0), root) as ui:
         save(root / "config.json", dict(config, port=rest.server_port))
@@ -289,7 +340,10 @@ def run(root, browser):
         try:
             ui.sampler.sample()
             page = browser.new_page(ignore_https_errors=True)
-            exercise(root, array, ui, page)
+            if multiple:
+                pool_browser(root, array, ui, page)
+            else:
+                exercise(root, array, ui, page)
         finally:
             ui.shutdown()
             rest.shutdown()
@@ -302,4 +356,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         with closing(playwright.chromium.launch()) as chromium:
             run(Path(folder), chromium)
+            run(Path(folder) / "multiple", chromium, multiple=True)
     print("Overview, freshness, keyboard, FC performance, profiles, network, rollback, journal and mobile layout OK")

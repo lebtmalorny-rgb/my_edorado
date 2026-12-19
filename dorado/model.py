@@ -8,6 +8,7 @@ import threading
 
 from .storage import Fault, Storage, chap_credentials, sync_directory
 from .history import record
+from .pools import definitions, owner
 from .profiles import DEFAULT, PRODUCT, PROFILES, occupied
 
 GIB = 2 * 1024 * 1024  # 512-byte sectors
@@ -46,16 +47,24 @@ def new_state():
 class Array:
     def __init__(self, directory, config, target=None):
         self.config = config
-        self.storage = Storage(directory)
+        self.pools = definitions(config)
+        self.storage = Storage(directory, self.pools)
         self.lock = threading.RLock()
         self.target = target
         self.failed = False
+        try:
+            self._load(config)
+        except Exception:
+            self.storage.lock.close()
+            raise
+
+    def _load(self, config):
         existing = self.storage.catalog.exists()
         if existing:
             self.db = json.loads(self.storage.catalog.read_text())
-            if self.db["version"] not in (1, 2):
+            if self.db["version"] not in (1, 2, 3):
                 raise ValueError("Unknown catalog version")
-            if self.db["version"] == 2 and "chap" not in self.db:
+            if self.db["version"] >= 2 and "chap" not in self.db:
                 raise Fault("Missing iSCSI CHAP catalog")
         else:
             self.db = new_state()
@@ -71,13 +80,24 @@ class Array:
         for name, generation in refs.items():
             self.storage.read_chap(name, generation)
         self.device = self.db["device"]
-        self.limit = int(config["capacity_gib"]) * GIB
-        if self.limit < self.used() or self.limit < GIB:
-            raise ValueError("Insufficient pool capacity")
+        for lun in self.db["lun"].values():
+            pool = self.pools.get(lun["PARENTID"])
+            if not pool or pool["name"] != lun["PARENTNAME"]:
+                raise ValueError("Cannot remove or rename an occupied pool")
+        if set(self.db["files"]) != self.db["lun"].keys() | self.db["snapshot"].keys():
+            raise ValueError("Inconsistent disk inventory")
+        for key, pool in self.pools.items():
+            if pool["capacity_gib"] * GIB < self.used(key):
+                raise ValueError(f"Insufficient capacity in pool {key}")
         for key, generation in self.db["files"].items():
-            path = self.storage.path(generation)
-            if path.is_symlink() or path.stat().st_size != int(self.disk(key)["CAPACITY"]) * 512:
+            path = self.storage.path(generation, owner(self.db, key))
+            if path.is_symlink() or not path.is_file() or path.stat().st_size != int(self.disk(key)["CAPACITY"]) * 512:
                 raise ValueError(f"Invalid backing file for object {key}")
+        if len(self.pools) > 1:
+            migrate |= self.db.get("pools") != self.pools
+            self.db["pools"] = self.pools
+        else:
+            self.db.pop("pools", None)
         self.ports = self.make_ports()
         profile = {k: config[k] for k in ("mode", "fc", "iscsi", "iqns")}
         if self.db.get("profile") != profile:
@@ -99,6 +119,8 @@ class Array:
             self.apply_exports(desired)
 
     def catalog_version(self):
+        if len(self.pools) > 1:
+            return 3  # Older daemons must not interpret other pools as pool zero.
         # A pre-CHAP server must never restore protected mappings as plain iSCSI.
         return 2 if self.db["chap"] or self.config.get("iscsi_chap_required") else 1
 
@@ -126,15 +148,17 @@ class Array:
                               RUNNINGSTATUS="10", IQN=iqn(self.device, ip))
         return ports
 
-    def used(self):
-        return sum(int(obj["CAPACITY"]) for kind in DISKS for obj in self.db[kind].values())
+    def used(self, pool="0"):
+        return sum(int(obj["CAPACITY"]) for kind in DISKS for key, obj in self.db[kind].items()
+                   if owner(self.db, key) == pool)
 
-    def pool(self):
-        free = str(self.limit - self.used())
-        allocated = sum(int(obj["CAPACITY"]) for obj in self.db["lun"].values())
-        return dict(ID="0", NAME=self.config["pool"], HEALTHSTATUS="1", RUNNINGSTATUS="27",
-                    USAGETYPE="1", USERTOTALCAPACITY=str(self.limit), USERFREECAPACITY=free,
-                    DATASPACE=free, LUNCONFIGEDCAPACITY=str(allocated), TIER0CAPACITY=str(self.limit))
+    def pool(self, key="0"):
+        limit = self.pools[key]["capacity_gib"] * GIB
+        free = str(limit - self.used(key))
+        allocated = sum(int(obj["CAPACITY"]) for obj in self.db["lun"].values() if obj["PARENTID"] == key)
+        return dict(ID=key, NAME=self.pools[key]["name"], HEALTHSTATUS="1", RUNNINGSTATUS="27",
+                    USAGETYPE="1", USERTOTALCAPACITY=str(limit), USERFREECAPACITY=free,
+                    DATASPACE=free, LUNCONFIGEDCAPACITY=str(allocated), TIER0CAPACITY=str(limit))
 
     def links(self, initiator):
         return [wwn for wwn, allowed in self.config["fc"].items()
@@ -263,7 +287,7 @@ class Array:
         if kind in ("clonepair", "luncopy") and kind != PROFILES[self.db["dorado_profile"]]["copy"].lower():
             raise Fault("Copy method unavailable on this profile", 1077949067)
         if kind == "storagepool":
-            return [self.pool()]
+            return [self.pool(key) for key in self.pools]
         if kind == "controller":
             return [dict(ID="0A", LOCATION="0A")]
         if kind in ("fc_port", "eth_port"):
@@ -372,24 +396,26 @@ class Array:
         parent = str(data["PARENTID"])
         if kind == "snapshot":
             source = self.get("lun", parent)
+            pool = source["PARENTID"]
             size = int(source["CAPACITY"])
             parent_name = source["NAME"]
         else:
-            if parent != "0" or str(data.get("ALLOCTYPE", "1")) != "1":
-                raise Fault("Use thin LUNs on pool 0")
+            pool = parent
+            if pool not in self.pools or str(data.get("ALLOCTYPE", "1")) != "1":
+                raise Fault("Use thin LUNs on a configured pool")
             for option in ("ENABLESMARTDEDUP", "ENABLECOMPRESSION"):
                 if str(data.get(option, False)).lower() == "true":
                     raise Fault("Unsupported storage feature")
             size = int(data["CAPACITY"])
-            parent_name = self.config["pool"]
-        if size <= 0 or self.used() + size > self.limit:
+            parent_name = self.pools[pool]["name"]
+        if size <= 0 or self.used(pool) + size > self.pools[pool]["capacity_gib"] * GIB:
             raise Fault("Invalid capacity or pool full")
         available = set(range(1, 256)) - set(self.db["slots"].values())
         if not available:
             raise Fault("No available SCSI LUN numbers")
         self.db["slots"][key] = min(available)
         source_file = self.db["files"][parent] if kind == "snapshot" else None
-        self.db["files"][key] = self.storage.prepare(size, source_file, self.mapped(parent))
+        self.db["files"][key] = self.storage.prepare(size, source_file, kind == "snapshot" and self.mapped(parent), pool)
         obj.update(WWN="6001405" + secrets.token_hex(13)[:25], PARENTID=parent,
                    PARENTNAME=parent_name, HEALTHSTATUS="1", ALLOCTYPE="1",
                    RUNNINGSTATUS="45" if kind == "snapshot" else "27",
@@ -403,10 +429,11 @@ class Array:
         old_size = int(obj["CAPACITY"])
         if self.mapped(key) or size < max(old_size, int(self.disk(source)["CAPACITY"])):
             raise Fault("Detach destination and check size")
-        if self.used() + size - old_size > self.limit:
+        pool = obj["PARENTID"]
+        if self.used(pool) + size - old_size > self.pools[pool]["capacity_gib"] * GIB:
             raise Fault("Pool full")
         self.db["files"][key] = self.storage.prepare(size, self.db["files"][source],
-                                                    self.mapped(source))
+                                                    self.mapped(source), pool)
         obj["CAPACITY"] = str(size)
         return obj
 

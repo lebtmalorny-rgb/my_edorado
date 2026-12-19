@@ -19,6 +19,7 @@ from . import network
 from .history import bindings
 from .model import iqn
 from .performance import Performance
+from .pools import definitions, directories, owner
 from .profiles import DEFAULT, PRODUCT, PROFILES, occupied
 from .target import probe
 
@@ -74,15 +75,20 @@ def snapshot(directory, performance=None):
     config = json.loads((directory / "config.json").read_text())
     folder = Path(config.get("data_dir", directory / "data"))
     data = json.loads((folder / "array.json").read_text())
-    capacity = config["capacity_gib"] * 1024 ** 3
-    fs = shutil.disk_usage(folder)
+    definitions_by_id = definitions(config)
+    if data.get("pools") != (definitions_by_id if len(definitions_by_id) > 1 else None):
+        raise ValueError("Pool configuration is not active")
+    folders = directories(definitions_by_id, folder.resolve())
+    capacity = sum(p["capacity_gib"] for p in definitions_by_id.values()) * 2**30
     pairs = set(bindings(data))
     volumes = []
     for kind in ("lun", "snapshot"):
         for key, row in data[kind].items():
             ref = re.search(r"\b([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\b",
                             str(row.get("DESCRIPTION", "")), re.I)
-            volumes.append(dict(id=key, kind=kind, name=row["NAME"], size=int(row["CAPACITY"]) * 512,
+            pool = owner(data, key)
+            volumes.append(dict(id=key, kind=kind, pool_id=pool, pool_name=definitions_by_id[pool]["name"],
+                                name=row["NAME"], size=int(row["CAPACITY"]) * 512,
                                 uuid=ref[1] if ref else None, paths=mapped_paths(data, config, key),
                                 wwn=row["WWN"], slot=data["slots"][key], parent=row["PARENTNAME"],
                                 status=row["RUNNINGSTATUS"], healthy=row["HEALTHSTATUS"] == "1",
@@ -123,19 +129,34 @@ def snapshot(directory, performance=None):
                           enabled=True, status=status, allowed=config["iqns"]))
     used = sum(v["size"] for v in volumes)
     provisioned = sum(v["size"] for v in volumes if v["kind"] == "lun")
-    state = dict(pool=config["pool"], device=data["device"], mode=config["mode"],
+    pools = []
+    devices = {k: path.stat().st_dev for k, path in folders.items()}
+    for key, spec in definitions_by_id.items():
+        members = [v for v in volumes if v["pool_id"] == key]
+        allocated = sum(v["size"] for v in members if v["kind"] == "lun")
+        consumed = sum(v["size"] for v in members)
+        total = spec["capacity_gib"] * 2**30
+        stats = dict(pool_name=spec["name"], location_info=data["device"],
+                     total_capacity_gb=total / 2**30, free_capacity_gb=(total-consumed) / 2**30,
+                     provisioned_capacity_gb=allocated / 2**30,
+                     thin_provisioning_support=True, thick_provisioning_support=False)
+        pools.append(dict(id=key, name=spec["name"], total=total, used=consumed, provisioned=allocated,
+                          free_disk=shutil.disk_usage(folders[key]).free, pool_stats=stats,
+                          shared_with=[k for k, dev in devices.items() if k != key and dev == devices[key]]))
+    single = len(pools) == 1
+    state = dict(pool=pools[0]["name"] if single else "Dorado Lab", pools=pools,
+                 device=data["device"], mode=config["mode"],
                  profile=data.get("dorado_profile", DEFAULT), profiles=PROFILES, product=PRODUCT,
                  occupied=occupied(data), network=net,
-                 total=capacity, used=used, provisioned=provisioned, free_disk=fs.free,
-                 pool_stats=dict(pool_name=config["pool"], location_info=data["device"],
-                                 total_capacity_gb=capacity / 2**30,
-                                 free_capacity_gb=(capacity - used) / 2**30,
-                                 provisioned_capacity_gb=provisioned / 2**30,
-                                 thin_provisioning_support=True, thick_provisioning_support=False),
+                 total=capacity, used=used, provisioned=provisioned,
+                 free_disk=pools[0]["free_disk"] if single else None,
+                 pool_stats=pools[0]["pool_stats"] if single else None,
                  volumes=volumes, hosts=hosts, ports=ports, events=data.get("history", []),
                  mappings=len(pairs), up=rest_up(config), at=time.time())
     if performance is not None:
-        state["performance"] = performance.sample(state, folder, time.monotonic())
+        state["performance"] = performance.sample(state, folder, time.monotonic(), folders)
+        for pool in pools:
+            state["performance"]["pool:" + pool["id"]]["used_bytes"] = pool["used"]
     return state
 
 
@@ -189,15 +210,17 @@ class Sampler:
                 self.alerts.append(dict(at=state["at"], kind="port", action="link",
                                         name=name, status=value))
         self.previous = values
+        old, history = self.latest
+        if not old or any(old[k] != state[k] for k in ("device", "mode", "profile")):
+            self.history.clear()
+            history = ()
         self.history.append([state["at"], state["used"]])
         state["series"] = list(self.history)
         state["events"] = sorted([*state["events"], *self.alerts],
                                  key=lambda r: r["at"], reverse=True)[:300]
-        old, history = self.latest
-        if old and any(old[k] != state[k] for k in ("device", "mode", "profile")):
-            history = ()
-        # Omit initiator detail and cumulative errors from the 120-point window.
-        point = {scope: {k: v for k, v in row.items() if k not in ("fc", "errors")}
+        # Keep WWPN series for pools, without multiplying the window by LUN count.
+        point = {scope: {k: v for k, v in row.items()
+                         if k != "errors" and (k != "fc" or scope.startswith("pool:"))}
                  for scope, row in state["performance"].items()}
         history = tuple(item for item in history[-119:] if 0 <= state["at"] - item[0] <= 360)
         self.latest = (state, history + ((state["at"], point),))
@@ -294,7 +317,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in PAGES:
             file, mime = PAGES[self.path]
             return self.reply(200, (WEB / file).read_bytes(), mime)
-        match = re.fullmatch(r"/api/state(?:\?performance=(array|disk|fc|fc:[0-9a-f]{16}|lun:[0-9a-f]{32}))?",
+        match = re.fullmatch(r"/api/state(?:\?performance=(array|disk|(?:pool|disk):[0-9]{1,9}|fc|fc:[0-9a-f]{16}|lun:[0-9a-f]{32}))?",
                              self.path)
         if not match:
             return self.reply(404, {})

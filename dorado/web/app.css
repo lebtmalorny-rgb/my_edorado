@@ -417,3 +417,26 @@ main{container-type:inline-size}
  .addresses .tag{margin-left:5px}
  .addresses code{font-size:12px}
 }
+
+/* Storage pools */
+#poolTools{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:16px}
+#poolTools label{font-weight:550}
+#poolSelector{font:inherit;color:inherit;border:1px solid #8192a6;background:white;border-radius:8px;padding:9px 12px;max-width:100%;min-width:0}
+#poolContext{flex:1;min-width:min(270px,100%);line-height:1.5}
+#poolMissing{padding:16px;background:#fff2e5;color:#92400e}
+#poolTable{margin-top:16px}
+.poolList small{display:block;font:11px ui-monospace,monospace}
+.poolList th,.poolList td{padding:9px 12px;text-align:right}
+.poolList td:first-child,.poolList th:first-child{text-align:left}
+.poolList td:first-child button{white-space:normal;overflow-wrap:anywhere;text-align:left}
+.poolList td:last-child button{display:flex;margin-left:auto;min-height:26px;font-size:12px}
+.poolList td:last-child svg{width:15px}
+.poolList .fill{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.poolList meter{width:76px;accent-color:var(--a)}
+.poolList meter::-webkit-meter-optimum-value{background:var(--a)}
+.poolList .netHint{font-size:12px;padding:10px 16px}
+@container (max-width:900px){
+ .poolList td:first-child,.poolList th:first-child{position:sticky;left:0;background:white;min-width:108px;max-width:136px;border-right:1px solid var(--line)}
+ .poolList th:first-child{background:#f7f9fc}
+ .poolList td:first-child button{max-width:100%}
+}

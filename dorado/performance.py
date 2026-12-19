@@ -103,20 +103,34 @@ class Performance:
                     await_ms=(rms + wms) / ops if ops else None,
                     util_pct=min(100, busy / (10 * dt)), queue_depth=weighted / (1000 * dt))
 
-    def sample(self, state, folder, now):
+    def sample(self, state, folder, now, folders=None):
         device = state["device"]
         self.elapsed = now - self.last if self.last is not None else 0
         if self.device != device or not 0 < self.elapsed <= 15:
             self.previous = {}
         self.device, self.last = device, now
         self.current = {}
+        folders = folders or {p["id"]: folder for p in state.get("pools", [])} or {"0": folder}
         if state["mode"] == "sim":
             self.previous = {}
-            return dict(array=missing("sim"), disk=dict(status="sim"))
+            result = dict(array=missing("sim"), disk=dict(status="sim"))
+            for key in folders:
+                result["pool:" + key] = missing("sim")
+                result["disk:" + key] = dict(status="sim")
+            return result
 
         root = self.sys / "kernel/config/target"
         core = root / "core" / f"fileio_{10000 + int(device[:6], 16)}"
-        result = dict(disk=self.disk(folder))
+        result, devices = {}, {}
+        for key, path in folders.items():
+            try:
+                device_id = path.stat().st_dev
+                if device_id not in devices:
+                    devices[device_id] = self.disk(path)
+                result["disk:" + key] = devices[device_id]
+            except OSError:
+                result["disk:" + key] = dict(status="unavailable")
+        result["disk"] = result["disk:0"]  # legacy endpoint for the original data directory
         fc = {p["address"]: [] for p in state["ports"] if p["protocol"] == "FC"}
         active = []
         for vol in state["volumes"]:
@@ -125,24 +139,34 @@ class Performance:
             if not vol["paths"]:
                 result[key] = missing("unmapped")
                 continue
-            if not re.fullmatch("[0-9a-f]{32}", wwn) or not isinstance(vol["slot"], int):
-                result[key] = missing("unavailable")
-                active.append(result[key])
-                continue
             # Every multipathed LU has exactly one backing FILEIO object.
-            path = core / ("dl_" + wwn) / "statistics/scsi_lu"
-            row = self.scsi(path, key, "num_cmds")
+            valid = re.fullmatch("[0-9a-f]{32}", wwn) and type(vol["slot"]) is int and 1 <= vol["slot"] <= 255
+            if valid:
+                path = core / ("dl_" + wwn) / "statistics/scsi_lu"
+                row = self.scsi(path, key, "num_cmds")
+            else:
+                row = missing("unavailable")
             result[key] = row
             active.append(row)
             row["fc"] = {}
             # A target LUN is shared by all its initiator ACLs.
             targets = {p["target_wwn"] for p in vol["paths"] if p["protocol"] == "FC"}
             for port in targets & fc.keys():
-                path = root / "qla2xxx" / wwpn(port) / "tpgt_1/lun" / f"lun_{vol['slot']}"
-                stats = self.scsi(path / "statistics/scsi_tgt_port", (port, wwn, vol["slot"]), "in_cmds")
+                if valid:
+                    path = root / "qla2xxx" / wwpn(port) / "tpgt_1/lun" / f"lun_{vol['slot']}"
+                    stats = self.scsi(path / "statistics/scsi_tgt_port", (port, wwn, vol["slot"]), "in_cmds")
+                else:
+                    stats = missing("unavailable")
                 row["fc"][port] = stats
                 fc[port].append(stats)
         result["array"] = aggregate(active)
+        for pool in folders:
+            rows = [result["lun:" + v["wwn"]] for v in state["volumes"]
+                    if v.get("pool_id", "0") == pool and v["paths"]]
+            group = aggregate(rows)
+            group["fc"] = {port: aggregate([r["fc"][port] for r in rows if port in r.get("fc", {})])
+                           for port in fc}
+            result["pool:" + pool] = group
         if fc:
             result["fc"] = aggregate([row for rows in fc.values() for row in rows])
             result["fc"]["ports"] = {port: aggregate(rows) for port, rows in fc.items()}

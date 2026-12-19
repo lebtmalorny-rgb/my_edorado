@@ -142,6 +142,38 @@ class PerformanceTests(unittest.TestCase):
         self.assertIsNone(data['fc']['mib_s'])
         self.assertEqual(2, data['fc']['ports'][A]['mib_s'])
 
+    def test_shared_fc_port_has_per_pool_io_and_one_set_of_hba_counters(self):
+        other = '60014050000000000000000000000002'
+        other_core = self.core.parents[2] / ('dl_' + other) / 'statistics/scsi_lu'
+        other_path = self.port(A).parents[2] / 'lun_2/statistics/scsi_tgt_port'
+        self.state['pools'] = [dict(id='0'), dict(id='7')]
+        self.state['volumes'] = [dict(wwn=wwn, slot=slot, pool_id=pool,
+                                      paths=[dict(protocol='FC', target_wwn=A)] * 2)
+                                 for slot, wwn, pool in [(1, LUN, '0'), (2, other, '7')]]
+        for i in (0, 1):
+            for core, path, rate in [(self.core, self.port(A), 3), (other_core, other_path, 7)]:
+                counters(core, num_cmds=i*rate, read_mbytes=i*rate, write_mbytes=0)
+                counters(path, in_cmds=i*rate, read_mbytes=i*rate, write_mbytes=0)
+            counters(self.hba, invalid_crc_count=i*2)
+            data = self.sample(i+1)
+        self.assertEqual(10, data['array']['mib_s'])
+        self.assertEqual(10, data['fc:'+A]['mib_s'])
+        self.assertEqual(3, data['pool:0']['fc'][A]['mib_s'])
+        self.assertEqual(7, data['pool:7']['mib_s'])
+        self.assertEqual(2, data['fc:'+A]['errors']['invalid_crc_count']['delta'])
+        self.assertNotIn("errors", data['pool:7']['fc'][A])
+        self.assertIs(data["disk:0"], data["disk:7"])
+        other_core.joinpath("num_cmds").unlink()
+        data = self.sample(3)
+        self.assertEqual('unavailable', data['array']['status'])
+        self.assertEqual('unavailable', data['pool:7']['status'])
+        self.assertEqual('ok', data['pool:0']['status'])
+        self.state["volumes"][1]["slot"] = None
+        data = self.sample(4)
+        self.assertEqual("unavailable", data["fc:" + A]["status"])
+        self.assertEqual("unavailable", data["pool:7"]["fc"][A]["status"])
+        self.assertEqual("ok", data["pool:0"]["fc"][A]["status"])
+
     def test_sim_does_not_read_host_counters(self):
         self.state['mode'] = 'sim'
         with patch.object(Path, 'read_text', side_effect=AssertionError('reading host')):

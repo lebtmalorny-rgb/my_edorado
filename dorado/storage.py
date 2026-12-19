@@ -9,6 +9,8 @@ import stat
 import sys
 from pathlib import Path
 
+from .pools import directories
+
 
 class Fault(Exception):
     def __init__(self, message, code=50331651):
@@ -78,21 +80,24 @@ def copy_extents(src, dest, active):
 
 
 class Storage:
-    def __init__(self, directory):
+    def __init__(self, directory, pools):
         self.root = Path(directory).resolve()
         self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.roots = directories(pools, self.root, create=True)
         self.lock = (self.root / "array.lock").open("a")
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.catalog = self.root / "array.json"
         self.staged = set()
 
-    def path(self, generation):
-        if len(generation) != 32 or not all(c in "0123456789abcdef" for c in generation):
+    def path(self, generation, expected=None):
+        pool, _, token = generation.rpartition(":")
+        if (not re.fullmatch(r"(?:[1-9][0-9]{0,8}:)?[0-9a-f]{32}", generation)
+                or (pool or "0") not in self.roots or expected is not None and (pool or "0") != expected):
             raise ValueError("Invalid disk generation")
-        return self.root / (generation + ".img")
+        return self.roots[pool or "0"] / (token + ".img")
 
-    def prepare(self, sectors, source=None, active=False):
-        generation = secrets.token_hex(16)
+    def prepare(self, sectors, source=None, active=False, pool="0"):
+        generation = (pool + ":" if pool != "0" else "") + secrets.token_hex(16)
         with self.path(generation).open("xb") as dst:
             self.staged.add(self.path(generation))
             if source:
@@ -104,7 +109,7 @@ class Storage:
         return generation
 
     def chap_path(self, generation):
-        return self.path(generation).with_suffix(".chap")
+        return self.path(generation, "0").with_suffix(".chap")
 
     def prepare_chap(self, iqn, credentials):
         generation = secrets.token_hex(16)
@@ -140,6 +145,8 @@ class Storage:
             self.staged.discard(path)
 
     def commit(self, data):
+        for directory in {p.parent for p in self.staged} - {self.root}:
+            sync_directory(directory)
         sync_directory(self.root)
         save(self.catalog, data)
         self.staged.clear()
